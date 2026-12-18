@@ -338,6 +338,12 @@ void SInvoApprovalView::Settle()
         if (!Result.bOk)
         {
             const FString Ref = Result.Error.RequestId.IsEmpty() ? FString() : FString::Printf(TEXT(" (Ref %s)"), *Result.Error.RequestId);
+            if (UInvoLibrary::IsPasskeyScopeGame(Result.Error))
+            {
+                // Nothing moved. Starting the approval again lets the page set up a passkey for this game.
+                Self->Fail(Result.Error.Message + TEXT(" Start the approval again to continue."));
+                return;
+            }
             Self->Fail(IsNetworkError(Result.Error)
                 ? FString(TEXT("No connection. If you already approved on your phone, check your history before trying again."))
                 : FString(TEXT("We could not confirm the approval. Check your history before trying again.")) + Ref);

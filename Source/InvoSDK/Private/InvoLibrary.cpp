@@ -212,6 +212,13 @@ bool UInvoLibrary::IsDuplicateRequest(const FInvoError& Error)
         || (Error.Status == 409 && Error.Message.Contains(TEXT("duplicate"), ESearchCase::IgnoreCase));
 }
 
+bool UInvoLibrary::IsPasskeyEnrolmentRequired(const FInvoResult& Result)
+{
+    bool bValue = false;
+    return Result.bOk && Result.Data.JsonObject.IsValid()
+        && Result.Data.JsonObject->TryGetBoolField(TEXT("passkey_enrolment_required"), bValue) && bValue;
+}
+
 float UInvoLibrary::GetRetryAfterSeconds(const FInvoError& Error)
 {
     return static_cast<float>(RetryAfterSeconds(Error.Body.JsonObject, FString()));

@@ -90,6 +90,30 @@ public:
     UFUNCTION(BlueprintPure, Category = "InvoSDK|Errors")
     static bool IsPasskeyRecoveryCooldown(const FInvoError& Error) { return Error.Code == TEXT("PASSKEY_RECOVERY_COOLDOWN"); }
 
+    /**
+     * 409 PASSKEY_REQUIRED at initiate: the sender has no passkey and this game cannot set one up during the
+     * approval (it is not on the INVO SDK, or it asks for an emailed code before a player's first passkey).
+     * Nothing was held: the player sets up a passkey, then initiate again. On the SDK a sender with no
+     * passkey initiates normally (see IsPasskeyEnrolmentRequired) and sets one up on the approval page.
+     */
+    UFUNCTION(BlueprintPure, Category = "InvoSDK|Errors")
+    static bool IsPasskeyRequired(const FInvoError& Error) { return Error.Code == TEXT("PASSKEY_REQUIRED"); }
+
+    /**
+     * 403 PASSKEY_SCOPE_GAME at approve or collect: a first passkey that only another game confirmed approves
+     * that game's transactions only. Nothing moved. Show Message, then start the phone approval for the same
+     * transaction again; the page sets up a passkey for this game.
+     */
+    UFUNCTION(BlueprintPure, Category = "InvoSDK|Errors")
+    static bool IsPasskeyScopeGame(const FInvoError& Error) { return Error.Code == TEXT("PASSKEY_SCOPE_GAME"); }
+
+    /**
+     * On a successful InitiateSend / InitiateTransfer result: true when the sender has no passkey yet, so the
+     * approval page sets one up and then approves. Nothing extra to call. False when absent.
+     */
+    UFUNCTION(BlueprintPure, Category = "InvoSDK|Results")
+    static bool IsPasskeyEnrolmentRequired(const FInvoResult& Result);
+
     /** 409: moving more than the non-Steam balance to a non-Steam destination. */
     UFUNCTION(BlueprintPure, Category = "InvoSDK|Errors")
     static bool IsSteamValueNonTransferable(const FInvoError& Error) { return Error.Code == TEXT("STEAM_VALUE_NON_TRANSFERABLE"); }

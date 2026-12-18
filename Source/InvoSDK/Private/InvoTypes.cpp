@@ -111,6 +111,15 @@ FInvoError FInvoError::FromResponse(int32 InStatus, const TSharedPtr<FJsonObject
     {
         Err.Message = KeyForOtherEnvironmentMessage;
     }
+    // These bodies carry a bare token in `error` and the sentence for the player in `message`.
+    if ((Err.Code == TEXT("PASSKEY_REQUIRED") || Err.Code == TEXT("PASSKEY_SCOPE_GAME")) && Parsed.IsValid())
+    {
+        FString Sentence;
+        if (Parsed->TryGetStringField(TEXT("message"), Sentence) && !Sentence.TrimStartAndEnd().IsEmpty())
+        {
+            Err.Message = Sentence;
+        }
+    }
     return Err;
 }
 

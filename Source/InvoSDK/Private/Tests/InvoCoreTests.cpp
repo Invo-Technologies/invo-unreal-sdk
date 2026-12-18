@@ -119,6 +119,16 @@ bool FInvoErrorTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("other env"), UInvoLibrary::IsKeyForOtherEnvironment(Other));
     TestTrue(TEXT("other env message names the prefixes"), Other.Message.Contains(TEXT("ivsdk_test_")) && Other.Message.Contains(TEXT("ivsdk_live_")));
 
+    FInvoError Scope = FInvoError::FromResponse(403, ParseJson(TEXT("{\"error\":\"passkey_scope_game\",\"error_code\":\"PASSKEY_SCOPE_GAME\",\"code\":\"PASSKEY_SCOPE_GAME\",\"message\":\"This passkey was set up in another app and can approve only that app's transactions. Set up a passkey here to approve this one.\"}")), FString(), FString());
+    TestTrue(TEXT("passkey scope"), UInvoLibrary::IsPasskeyScopeGame(Scope));
+    TestTrue(TEXT("passkey scope keeps the sentence"), Scope.Message.StartsWith(TEXT("This passkey was set up in another app")));
+    FInvoError Required = FInvoError::FromResponse(409, ParseJson(TEXT("{\"error\":\"passkey_required\",\"error_code\":\"PASSKEY_REQUIRED\",\"message\":\"A passkey is required to approve this send.\"}")), FString(), FString());
+    TestTrue(TEXT("passkey required"), UInvoLibrary::IsPasskeyRequired(Required));
+    TestFalse(TEXT("passkey required is not a duplicate"), UInvoLibrary::IsDuplicateRequest(Required));
+    TestEqual(TEXT("passkey required keeps the sentence"), Required.Message, FString(TEXT("A passkey is required to approve this send.")));
+    TestTrue(TEXT("enrolment required read"), UInvoLibrary::IsPasskeyEnrolmentRequired(FInvoResult::Success(ParseJson(TEXT("{\"passkey_enrolment_required\":true}")))));
+    TestFalse(TEXT("enrolment required absent"), UInvoLibrary::IsPasskeyEnrolmentRequired(FInvoResult::Success(ParseJson(TEXT("{\"transaction_id\":\"t\"}")))));
+
     FInvoError Text = FInvoError::FromResponse(502, nullptr, TEXT("Bad Gateway"), FString());
     TestEqual(TEXT("text body"), Text.Message, FString(TEXT("Bad Gateway")));
     FInvoError Empty = FInvoError::FromResponse(500, nullptr, FString(), FString());

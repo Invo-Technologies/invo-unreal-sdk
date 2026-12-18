@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 2,
-	"VersionName": "2.0",
+	"Version": 3,
+	"VersionName": "2.1",
 	"FriendlyName": "INVO Network SDK",
 	"Description": "One virtual currency players buy once and spend across every INVO game: hosted checkout, item purchases, player-to-player sends, cross-game transfers and phone approval, in C++ and Blueprint.",
 	"Category": "Monetization",
