@@ -167,6 +167,11 @@ Sends and transfers are approved on the player's phone. The flow is RFC 8628 (de
 
 For a first-time phone the poll carries an `enrollment` block with a match code; answer it with `ConfirmPhoneEnrollment(DeviceCode, bApprove)` (see the match-code prompt below).
 
+A player with no passkey yet needs no separate step. Initiate succeeds and `UInvoLibrary::IsPasskeyEnrolmentRequired(Result)` is true: run the same approval, and the page sets up the passkey and approves in the same visit. Two refusals to know:
+
+- `409 PASSKEY_REQUIRED` at initiate (`IsPasskeyRequired`): only for a game that is not on the INVO SDK, or one that asks for an emailed code before a player's first passkey. Nothing was held; the player sets up a passkey, then you initiate again.
+- `403 PASSKEY_SCOPE_GAME` at settle (`IsPasskeyScopeGame`): a first passkey that only another game confirmed approves that game's transactions only. Nothing moved. Show `Message`, then begin the approval again for the same transaction; the page sets up a passkey for your game.
+
 ```cpp
 UTexture2D* Qr = UInvoQrCodeLibrary::MakeQrCodeTexture(VerificationUriComplete); // 8 px per module, 4-module quiet zone
 QrImage->SetBrushFromTexture(Qr);
@@ -314,7 +319,7 @@ A player token that expires mid-session (`SDK_TOKEN_EXPIRED`) is re-minted once 
 
 - Validation: `IsE164Phone`, `FormatMoney`, `NewClientRequestId`, `IsValidMoney` (C++)
 - Security: `SecureBaseUrlProblem`, `KeyEnvironment`
-- Error checks: `IsTokenExpired`, `IsKeyForOtherEnvironment`, `IsReceiverNotEnrolled`, `IsInsufficientBalance`, `IsPhoneShareApprovalRequired`, `IsPhoneChangeRequiresVerification`, `IsPasskeyRecoveryCooldown`, `IsDuplicateRequest`, `IsRateLimited`, `GetRetryAfterSeconds`, `GetErrorBodyString`
+- Error checks: `IsTokenExpired`, `IsKeyForOtherEnvironment`, `IsReceiverNotEnrolled`, `IsInsufficientBalance`, `IsPhoneShareApprovalRequired`, `IsPhoneChangeRequiresVerification`, `IsPasskeyRecoveryCooldown`, `IsPasskeyRequired`, `IsPasskeyScopeGame`, `IsDuplicateRequest`, `IsRateLimited`, `GetRetryAfterSeconds`, `GetErrorBodyString`
 
 ### `UInvoWalletSubsystem`
 
@@ -357,6 +362,11 @@ UnrealEditor-Cmd.exe <Project>.uproject -ExecCmds="Automation RunTests InvoSDK;Q
 ---
 
 ## Changelog
+
+### 2.1.0
+
+- `UInvoLibrary::IsPasskeyEnrolmentRequired(Result)` reads `passkey_enrolment_required` from an initiate result (false when absent): the sender has no passkey yet and the approval page sets one up.
+- `UInvoLibrary::IsPasskeyRequired` (409 `PASSKEY_REQUIRED`) and `IsPasskeyScopeGame` (403 `PASSKEY_SCOPE_GAME`). Both keep the server's sentence in `FInvoError::Message`, and the wallet shows it.
 
 ### 2.0.0
 

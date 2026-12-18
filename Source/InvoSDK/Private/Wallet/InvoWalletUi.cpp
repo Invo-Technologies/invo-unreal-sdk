@@ -244,6 +244,8 @@ namespace InvoUi
             return TEXT("This phone number is shared with another account, so it needs approval before currency can move. The account holder must approve the number in the Invo app, then try again.");
         }
         if (UInvoLibrary::IsDuplicateRequest(E)) { return TEXT("That request was already processed. Nothing was charged twice."); }
+        if (UInvoLibrary::IsPasskeyRequired(E)) { return TEXT("Set up an Invo passkey first, then try again. Nothing was sent."); }
+        if (UInvoLibrary::IsPasskeyScopeGame(E)) { return E.Message; }
         if (E.Code == TEXT("TENANT_NOT_MIGRATED")) { return TEXT("Phone approval is not enabled for this game yet. Contact Invo to enable it."); }
         switch (E.Status)
         {
@@ -267,6 +269,8 @@ namespace InvoUi
         else if (E.Code == TEXT("GUARDIAN_REQUIRED")) { Message = TEXT("This account needs a parent or guardian linked in the Invo app before it can transfer currency."); }
         else if (UInvoLibrary::IsPhoneShareApprovalRequired(E)) { Message = TEXT("That number is shared with another Invo account and has to be approved with a one-time code first."); }
         else if (E.Code == TEXT("TENANT_NOT_MIGRATED")) { Message = TEXT("Phone approval is not enabled for this game yet. Contact Invo to enable it."); }
+        else if (UInvoLibrary::IsPasskeyRequired(E)) { Message = TEXT("Set up an Invo passkey first, then try again. Nothing was sent."); }
+        else if (UInvoLibrary::IsPasskeyScopeGame(E)) { Message = E.Message; }
         else if (E.Status == 403) { Message = TEXT("Invo declined this transfer for this account."); }
         else if (UInvoLibrary::IsDuplicateRequest(E)) { Message = TEXT("This transfer was already submitted. Check your balance before trying again."); }
         else if (E.Status >= 500) { Message = TEXT("Invo is having trouble right now. Try again in a few minutes."); }
