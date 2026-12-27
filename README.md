@@ -363,6 +363,14 @@ UnrealEditor-Cmd.exe <Project>.uproject -ExecCmds="Automation RunTests InvoSDK;Q
 
 ## Changelog
 
+### 2.1.1
+
+- **Please update if you use the `Invo Request` node (`UInvoSDKApiManager`).** In Editor, Development and Debug builds it wrote INVO's full answers to the log. An answer can hold a player's email address, phone number or session token. The log now has only the HTTP status. Your game still gets the full answer, so your code doesn't change. Calls through `UInvoSubsystem` never wrote answers to the log.
+- When the browser can't be opened for an approval or a checkout, the log no longer repeats the address of that page.
+- The editor no longer writes a refused game ID to the log, in case somebody pastes a key into that field.
+- Shipping builds write no log unless you switched logging on for them.
+- **What to do:** if you shared logs from builds with an older version, delete them. If a log holds a key or a token, replace that key in the INVO console.
+
 ### 2.1.0
 
 - `UInvoLibrary::IsPasskeyEnrolmentRequired(Result)` reads `passkey_enrolment_required` from an initiate result (false when absent): the sender has no passkey yet and the approval page sets one up.

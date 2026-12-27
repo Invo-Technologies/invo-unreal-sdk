@@ -832,7 +832,8 @@ void UInvoSubsystem::OpenCheckoutUrl(const FInvoResult& Result, FInvoResultCallb
         FPlatformProcess::LaunchURL(*Url, nullptr, &LaunchError);
         if (!LaunchError.IsEmpty())
         {
-            UE_LOG(LogInvo, Warning, TEXT("[Invo] Could not open the checkout page: %s"), *LaunchError);
+            // Without the system's text: it can repeat the address of this player's checkout.
+            UE_LOG(LogInvo, Warning, TEXT("[Invo] Could not open the checkout page in the browser."));
         }
     }
     OnCheckoutOpened.Broadcast(Url);

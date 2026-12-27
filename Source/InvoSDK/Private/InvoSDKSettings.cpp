@@ -58,8 +58,8 @@ void UInvoSDKSettings::PostEditChangeProperty(FPropertyChangedEvent& PropertyCha
     }
 
     const FString Previous = BeforeEdit.FindRef(Name);
-    UE_LOG(LogTemp, Error, TEXT("InvoSDK: %s '%s' refused - it must be the numeric id from the Invo console (digits only). Kept '%s'."),
-           *Name.ToString(), **Field, *Previous);
+    UE_LOG(LogTemp, Error, TEXT("InvoSDK: the value for %s was refused - it must be the numeric id from the Invo console (digits only). Kept '%s'."),
+           *Name.ToString(), *Previous);
     *Field = Previous;
 }
 

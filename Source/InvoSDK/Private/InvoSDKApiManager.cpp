@@ -101,13 +101,14 @@ void UInvoSDKApiManager::HandleResponse(FHttpRequestPtr Request, FHttpResponsePt
     const bool bHttpOk = (StatusCode >= 200 && StatusCode < 300);
     if (bWasSuccessful && Response.IsValid() && bHttpOk)
     {
-        UE_LOG(LogTemp, Log, TEXT("InvoSDK Request Success [%d]: %s"), StatusCode, *BodyString);
+        // The status only: the answer can hold names, addresses and session tokens.
+        UE_LOG(LogTemp, Log, TEXT("InvoSDK Request Success [%d]"), StatusCode);
         OnSuccess.Broadcast(BodyString, StatusCode, true, JsonWrapper);   // ✅ 4 args
     }
     else
     {
         const FString ErrorText = Response.IsValid() ? BodyString : TEXT("HTTP request failed (no response)");
-        UE_LOG(LogTemp, Error, TEXT("InvoSDK Request Failed [%d]: %s"), StatusCode, *ErrorText);
+        UE_LOG(LogTemp, Error, TEXT("InvoSDK Request Failed [%d]"), StatusCode);
         OnFail.Broadcast(ErrorText, StatusCode, false, JsonWrapper);      // ✅ 4 args
     }
 
