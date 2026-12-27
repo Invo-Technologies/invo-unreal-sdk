@@ -3,6 +3,11 @@
 #include "HAL/PlatformProcess.h"
 #include "Logging/LogScopedVerbosityOverride.h"
 
+// Without this name the log would not be silenced, and nobody would notice.
+#if (PLATFORM_WINDOWS || PLATFORM_IOS) && !defined(PLATFORM_GLOBAL_LOG_CATEGORY)
+#error "Unreal names its platform log in another way now. InvoBrowser::Open must silence that one."
+#endif
+
 bool InvoBrowser::Open(const FString& Url)
 {
     // The system's own text is not passed on either: it can repeat the address.

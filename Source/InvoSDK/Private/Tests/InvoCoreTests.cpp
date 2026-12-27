@@ -87,6 +87,11 @@ bool FInvoOneBrowserTest::RunTest(const FString& Parameters)
 {
     // Private/Tests/this file -> the module's folder.
     const FString Module = FPaths::GetPath(FPaths::GetPath(FPaths::GetPath(FPaths::ConvertRelativePathToFull(TEXT(__FILE__)))));
+    if (!FPaths::DirectoryExists(Module))
+    {
+        AddInfo(TEXT("SKIPPED: the plugin was built on another computer, so its source is not here."));
+        return true;
+    }
     TArray<FString> Files;
     IFileManager::Get().FindFilesRecursive(Files, *Module, TEXT("*.cpp"), true, false);
     IFileManager::Get().FindFilesRecursive(Files, *Module, TEXT("*.h"), true, false, false);
