@@ -718,7 +718,7 @@ If upgrading from an earlier version of InvoSDK:
 
 ### Getting Help
 
-- **Email**: support@invo.network
+- **Email**: support@ourinvo.com
 - **Discord**: [Invo Developer Community](https://discord.gg/TDRxuVTU)
 - **GitHub Issues**: Report bugs and feature requests
 
