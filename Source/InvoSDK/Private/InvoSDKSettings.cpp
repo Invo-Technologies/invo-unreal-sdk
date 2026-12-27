@@ -32,8 +32,8 @@ void UInvoSDKSettings::PostEditChangeProperty(FPropertyChangedEvent& PropertyCha
         return;
     }
 
-    UE_LOG(LogTemp, Error, TEXT("InvoSDK: GameId '%s' refused - it must be the numeric id from the Invo console (digits only). Kept '%s'."),
-           *GameId, *GameIdBeforeEdit);
+    UE_LOG(LogTemp, Error, TEXT("InvoSDK: GameId refused - it must be the numeric id from the Invo console (digits only). Kept '%s'."),
+           *GameIdBeforeEdit);
     GameId = GameIdBeforeEdit;
 }
 
