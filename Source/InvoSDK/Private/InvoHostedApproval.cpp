@@ -321,7 +321,8 @@ bool UInvoHostedApprovalSubsystem::OpenHostedApprovalForGame(const FString& Url,
     FPlatformProcess::LaunchURL(*Url, nullptr, &Error);
     if (!Error.IsEmpty())
     {
-        UE_LOG(LogInvoHostedApproval, Error, TEXT("LaunchURL failed: %s"), *Error);
+        // Never log the error text or the URL: an approval address can carry a secret in its query.
+        UE_LOG(LogInvoHostedApproval, Error, TEXT("LaunchURL failed: the system could not open the browser."));
         bAwaitingReturn = false;
         return false;
     }
