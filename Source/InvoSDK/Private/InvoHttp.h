@@ -5,6 +5,12 @@
 
 class FJsonObject;
 
+namespace InvoTypes
+{
+    /** Up to 64 letters, digits and underscores: a code, not a sentence that could repeat something private. */
+    bool IsBareToken(const FString& Value);
+}
+
 /** What a transport hands back: a network failure, or a status with headers and body text. */
 struct FInvoRawResponse
 {

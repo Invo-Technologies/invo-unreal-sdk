@@ -3,6 +3,7 @@
 // Session Frontend > Automation (filter "InvoSDK") or:
 //   UnrealEditor-Cmd.exe <Project>.uproject -ExecCmds="Automation RunTests InvoSDK.Core;Quit" -unattended -nopause -NullRHI
 
+#include "InvoBrowser.h"
 #include "InvoLibrary.h"
 #include "InvoQrCode.h"
 #include "InvoHttp.h"
@@ -12,7 +13,11 @@
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/CoreDelegates.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -46,6 +51,64 @@ bool FInvoMoneyTest::RunTest(const FString& Parameters)
     return true;
 }
 
+#if defined(PLATFORM_GLOBAL_LOG_CATEGORY) && !NO_LOGGING
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInvoBrowserLogTest, "InvoSDK.Core.BrowserLog", INVO_TEST_FLAGS)
+bool FInvoBrowserLogTest::RunTest(const FString& Parameters)
+{
+    // Unreal asks this delegate just before it opens a page. Answering no keeps the browser shut.
+    const auto Before = FCoreDelegates::ShouldLaunchUrl;
+    const ELogVerbosity::Type Was = PLATFORM_GLOBAL_LOG_CATEGORY.GetVerbosity();
+    FString Asked;
+    bool bSilent = false;
+    FCoreDelegates::ShouldLaunchUrl.BindLambda([&Asked, &bSilent](const TCHAR* Url)
+    {
+        Asked = Url;
+        bSilent = PLATFORM_GLOBAL_LOG_CATEGORY.IsSuppressed(ELogVerbosity::Error);
+        return false;
+    });
+    for (const ELogVerbosity::Type Set : { ELogVerbosity::Log, ELogVerbosity::Warning })
+    {
+        PLATFORM_GLOBAL_LOG_CATEGORY.SetVerbosity(Set);
+        bSilent = false;
+        TestFalse(TEXT("not opened"), InvoBrowser::Open(TEXT("https://example.com/?session=MADEUP")));
+        TestEqual(TEXT("the system got the address"), Asked, FString(TEXT("https://example.com/?session=MADEUP")));
+        TestTrue(TEXT("Unreal's log is silent while the page opens"), bSilent);
+        TestTrue(TEXT("and as before afterwards"), PLATFORM_GLOBAL_LOG_CATEGORY.GetVerbosity() == Set);
+    }
+    PLATFORM_GLOBAL_LOG_CATEGORY.SetVerbosity(Was);
+    FCoreDelegates::ShouldLaunchUrl = Before;
+    return true;
+}
+#endif
+
+#if WITH_EDITOR
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInvoOneBrowserTest, "InvoSDK.Core.OnePlaceOpensPages", INVO_TEST_FLAGS)
+bool FInvoOneBrowserTest::RunTest(const FString& Parameters)
+{
+    // Private/Tests/this file -> the module's folder.
+    const FString Module = FPaths::GetPath(FPaths::GetPath(FPaths::GetPath(FPaths::ConvertRelativePathToFull(TEXT(__FILE__)))));
+    TArray<FString> Files;
+    IFileManager::Get().FindFilesRecursive(Files, *Module, TEXT("*.cpp"), true, false);
+    IFileManager::Get().FindFilesRecursive(Files, *Module, TEXT("*.h"), true, false, false);
+    if (!TestTrue(TEXT("the source is there to look at"), Files.Num() > 10))
+    {
+        return false;
+    }
+    for (const FString& File : Files)
+    {
+        FString Text;
+        const FString Name = FPaths::GetCleanFilename(File);
+        if (Name == TEXT("InvoBrowser.cpp") || File.Contains(TEXT("/Tests/")))
+        {
+            continue;
+        }
+        TestTrue(FString::Printf(TEXT("%s can be read"), *Name), FFileHelper::LoadFileToString(Text, *File));
+        TestFalse(FString::Printf(TEXT("%s opens pages only through InvoBrowser::Open"), *Name), Text.Contains(TEXT("LaunchURL(")));
+    }
+    return true;
+}
+#endif
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInvoPhoneTest, "InvoSDK.Core.Phone", INVO_TEST_FLAGS)
 bool FInvoPhoneTest::RunTest(const FString& Parameters)
 {
@@ -70,6 +133,9 @@ bool FInvoUrlTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("localhost lookalike"), UInvoLibrary::SecureBaseUrlProblem(TEXT("http://localhost.evil.com")).IsEmpty());
     TestFalse(TEXT("no scheme"), UInvoLibrary::SecureBaseUrlProblem(TEXT("invo.network")).IsEmpty());
     TestFalse(TEXT("file"), UInvoLibrary::SecureBaseUrlProblem(TEXT("file:///etc/passwd")).IsEmpty());
+    // The reason goes to the log, so it never repeats what was typed.
+    TestFalse(TEXT("value not repeated"), UInvoLibrary::SecureBaseUrlProblem(TEXT("MADEUP")).Contains(TEXT("MADEUP")));
+    TestFalse(TEXT("scheme not repeated"), UInvoLibrary::SecureBaseUrlProblem(TEXT("MADEUP://x")).Contains(TEXT("MADEUP"), ESearchCase::IgnoreCase));
 
     TestEqual(TEXT("query stripped"), UInvoLibrary::RedactUrl(TEXT("https://x/api/a?email=p@x.com")), FString(TEXT("https://x/api/a")));
     TestEqual(TEXT("by-email redacted"), UInvoLibrary::RedactUrl(TEXT("https://x/api/player-balances/player/by-email/p%40x.com")),

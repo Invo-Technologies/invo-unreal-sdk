@@ -1,4 +1,5 @@
 #include "InvoHostedApproval.h"
+#include "InvoBrowser.h"
 #include "InvoSDKSettings.h"
 #include "SInvoEnrollmentPrompt.h"
 
@@ -317,11 +318,8 @@ bool UInvoHostedApprovalSubsystem::OpenHostedApprovalForGame(const FString& Url,
     // System browser, never an embedded WebView: WebAuthn does not run in a WebView, and the
     // hosted page refuses to be framed. On iOS this is Safari; on Android the default browser.
     // An ASWebAuthenticationSession / Custom Tabs bridge is a native step described in README.md.
-    FString Error;
-    FPlatformProcess::LaunchURL(*Url, nullptr, &Error);
-    if (!Error.IsEmpty())
+    if (!InvoBrowser::Open(Url))
     {
-        // Without the system's text: it can repeat the address, which can carry a secret.
         UE_LOG(LogInvoHostedApproval, Error, TEXT("The approval page could not be opened in the browser."));
         bAwaitingReturn = false;
         return false;

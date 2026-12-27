@@ -1,4 +1,5 @@
 #include "InvoSubsystem.h"
+#include "InvoBrowser.h"
 #include "InvoHttp.h"
 #include "InvoMock.h"
 #include "InvoLibrary.h"
@@ -826,15 +827,9 @@ void UInvoSubsystem::OpenCheckoutUrl(const FInvoResult& Result, FInvoResultCallb
         Done(Fail(FInvoError::Make(TEXT("Refusing to open a non-https checkout URL."), TEXT("UNSAFE_URL"))));
         return;
     }
-    if (!Http->HasTransportOverride())
+    if (!Http->HasTransportOverride() && !InvoBrowser::Open(Url))
     {
-        FString LaunchError;
-        FPlatformProcess::LaunchURL(*Url, nullptr, &LaunchError);
-        if (!LaunchError.IsEmpty())
-        {
-            // Without the system's text: it can repeat the address of this player's checkout.
-            UE_LOG(LogInvo, Warning, TEXT("[Invo] Could not open the checkout page in the browser."));
-        }
+        UE_LOG(LogInvo, Warning, TEXT("[Invo] Could not open the checkout page in the browser."));
     }
     OnCheckoutOpened.Broadcast(Url);
     Done(Result);

@@ -1,5 +1,6 @@
 #include "Wallet/SInvoWalletPages.h"
 #include "Wallet/InvoWalletUi.h"
+#include "InvoBrowser.h"
 #include "InvoLibrary.h"
 #include "InvoQrCode.h"
 #include "InvoSubsystem.h"
@@ -162,7 +163,7 @@ void SInvoApprovalView::Construct(const FArguments& InArgs, TSharedRef<FInvoWall
                     {
                         if (ApproveUrl.StartsWith(TEXT("https://")))
                         {
-                            FPlatformProcess::LaunchURL(*ApproveUrl, nullptr, nullptr);
+                            InvoBrowser::Open(ApproveUrl);
                         }
                     })
                 ]
@@ -226,7 +227,7 @@ void SInvoApprovalView::Start(const FString& InTransactionId, const FString& InF
             Self->OpenAgain->SetVisibility(EVisibility::Visible);
             if (Self->ApproveUrl.StartsWith(TEXT("https://")))
             {
-                FPlatformProcess::LaunchURL(*Self->ApproveUrl, nullptr, nullptr);
+                InvoBrowser::Open(Self->ApproveUrl);
             }
         }
         Self->Deadline = FPlatformTime::Seconds() + JsonNum(Grant, TEXT("expires_in"), 600);

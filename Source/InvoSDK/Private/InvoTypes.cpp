@@ -1,4 +1,5 @@
 #include "InvoTypes.h"
+#include "InvoHttp.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -26,7 +27,7 @@ static bool IsPromotableErrorToken(const FString& Value)
     return false;
 }
 
-static bool IsBareToken(const FString& Value)
+bool InvoTypes::IsBareToken(const FString& Value)
 {
     if (Value.IsEmpty() || Value.Len() > 64)
     {
@@ -126,7 +127,7 @@ FInvoError FInvoError::FromResponse(int32 InStatus, const TSharedPtr<FJsonObject
 FInvoError& FInvoError::PromoteBareErrorToken()
 {
     FString ErrorField;
-    if (Code.IsEmpty() && Body.JsonObject.IsValid() && Body.JsonObject->TryGetStringField(TEXT("error"), ErrorField) && IsBareToken(ErrorField))
+    if (Code.IsEmpty() && Body.JsonObject.IsValid() && Body.JsonObject->TryGetStringField(TEXT("error"), ErrorField) && InvoTypes::IsBareToken(ErrorField))
     {
         Code = ErrorField;
     }

@@ -19,7 +19,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Unreal%20Engine-5.8-blue" alt="Unreal Engine 5.8"/>
   <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20Android%20%7C%20iOS-brightgreen" alt="Platforms"/>
-  <img src="https://img.shields.io/badge/Version-2.0-orange" alt="Version 2.0"/>
+  <img src="https://img.shields.io/badge/Version-2.1.1-orange" alt="Version 2.1.1"/>
 </p>
 
 ---
@@ -130,7 +130,7 @@ void AMyHUD::BeginPlay()
     {
         if (!Result.bOk)
         {
-            UE_LOG(LogTemp, Warning, TEXT("Balance failed: %s"), *Result.Error.ToString());
+            UE_LOG(LogTemp, Warning, TEXT("Balance failed: HTTP %d %s"), Result.Error.Status, *Result.Error.Code);
             return;
         }
         // Result.Object() is the parsed JSON: {"balances": [...]}. An empty array is a new player.
@@ -365,11 +365,12 @@ UnrealEditor-Cmd.exe <Project>.uproject -ExecCmds="Automation RunTests InvoSDK;Q
 
 ### 2.1.1
 
-- **Please update if you use the `Invo Request` node (`UInvoSDKApiManager`).** In Editor, Development and Debug builds it wrote INVO's full answers to the log. An answer can hold a player's email address, phone number or session token. The log now has only the HTTP status. Your game still gets the full answer, so your code doesn't change. Calls through `UInvoSubsystem` never wrote answers to the log.
-- When the browser can't be opened for an approval or a checkout, the log no longer repeats the address of that page.
-- The editor no longer writes a refused game ID to the log, in case somebody pastes a key into that field.
+- **Please update if you use the `Invo Request` node (`UInvoSDKApiManager`).** In Editor, Development and Debug builds it wrote INVO's full answers to the log. An answer can hold a player's email address, phone number or session token. The plugin now writes only the HTTP status. Your game still gets the full answer, so your code doesn't change. Calls through `UInvoSubsystem` never wrote answers to the log.
+- **The address of a checkout or approval page stays out of the log when the page opens.** Unreal itself writes every address it opens to the log on Windows and iOS, and these addresses can hold a session or an approval code. The plugin now silences that part of Unreal's log while it opens the page. One case is left: on iOS, Unreal still writes the address when the page can't be opened.
+- The plugin no longer writes a refused game ID or server address to the log, in case somebody pastes a key into that field.
+- Unreal can write the address of a request to the log when the request fails or times out. The addresses `UInvoSubsystem` uses hold no email address, phone number or key. With the `Invo Request` node you choose the address, so don't put personal data or keys in it.
 - Shipping builds write no log unless you switched logging on for them.
-- **What to do:** if you shared logs from builds with an older version, delete them. If a log holds a key or a token, replace that key in the INVO console.
+- **What to do:** if you shared logs from Editor, Development or Debug builds with an older version, delete them. If a log holds a key, replace that key in the INVO console. Sessions and approval codes run out by themselves.
 
 ### 2.1.0
 
