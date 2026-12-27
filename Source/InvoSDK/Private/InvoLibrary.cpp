@@ -86,7 +86,8 @@ FString UInvoLibrary::SecureBaseUrlProblem(const FString& Url)
     FString Scheme, Rest;
     if (!Url.Split(TEXT("://"), &Scheme, &Rest) || Rest.IsEmpty())
     {
-        return FString::Printf(TEXT("Invalid base URL: %s"), *Url);
+        // Without the value: this text goes to the log, and a key gets pasted into the wrong field.
+        return TEXT("Invalid base URL: it must start with https://");
     }
     Scheme.ToLowerInline();
     FString HostPort = Rest;
@@ -110,7 +111,7 @@ FString UInvoLibrary::SecureBaseUrlProblem(const FString& Url)
     {
         return FString();
     }
-    return FString::Printf(TEXT("Base URL must use https:// (got \"%s://\"). Plaintext would expose credentials on the wire."), *Scheme);
+    return TEXT("Base URL must use https://. Plaintext would expose credentials on the wire.");
 }
 
 FString UInvoLibrary::SanitizeHeaderValue(const FString& Value)

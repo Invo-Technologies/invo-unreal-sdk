@@ -24,7 +24,7 @@ static bool IsRetriableStatus(int32 Status)
 
 FString FInvoHttp::UserAgent()
 {
-    return TEXT("invonetwork-unreal-sdk/2.0.0 (+https://invo.network)");
+    return TEXT("invonetwork-unreal-sdk/2.1.1 (+https://invo.network)");
 }
 
 FString FInvoHttp::Configure(const FString& InBaseUrl, int32 InMaxRetries, double InRetryBaseDelay)
@@ -214,7 +214,7 @@ void FInvoHttp::OnResponse(TSharedRef<FPending> Pending, const FInvoRawResponse&
                 Wait = Backoff(Pending->Attempt);
             }
         }
-        UE_LOG(LogInvoHttp, Log, TEXT("%s %s -> %d %s%s"), *Pending->Verb, *LoggableUrl, Raw.Status, *Err.Code, Wait >= 0.0 ? TEXT(" (retrying)") : TEXT(""));
+        UE_LOG(LogInvoHttp, Log, TEXT("%s %s -> %d %s%s"), *Pending->Verb, *LoggableUrl, Raw.Status, InvoTypes::IsBareToken(Err.Code) ? *Err.Code : TEXT(""), Wait >= 0.0 ? TEXT(" (retrying)") : TEXT(""));
         if (Wait >= 0.0)
         {
             RetryAfter(Pending, Wait);
