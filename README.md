@@ -132,7 +132,7 @@ Invo->CallGameServerNative(TEXT("GET"), TEXT("/api/shop"), FString(), [](const F
 
 Blueprint: **Set Game Server Header**, **Clear Game Server Headers** (on sign-out) and **Call Game Server**, on the **Invo Subsystem**.
 
-Every call that needs the key goes to `<Game Server URL>/api/<INVO path>` with INVO's own method and JSON body, plus `X-Invo-Storefront` and your headers. When you set no `Authorization` header, the player token goes in it, as in 2.1.1. Only INVO can check that token, so do set your own session.
+Every call that needs the key goes to `<Game Server URL>/api/<INVO path>` with INVO's own method and JSON body, plus `X-Invo-Storefront` and your headers. When you set no `Authorization` header, the player token goes in it, as in 2.1.1. Only INVO can check that token, so set your own session, or let your server remember which player it asked each token for.
 
 **On your server**, for each request:
 
