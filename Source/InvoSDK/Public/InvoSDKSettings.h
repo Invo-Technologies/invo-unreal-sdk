@@ -35,7 +35,7 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Environment", meta = (DisplayName = "Production Game ID"))
     FString ProductionGameId;
 
-    /** Production: your server, which forwards /api/* to INVO with the Platform API key attached. The
+    /** Production: your server, which forwards /api/... to INVO with the Platform API key attached. The
      *  wallet's store, send, transfer and phone calls go here with the player's token. */
     UPROPERTY(Config, EditAnywhere, Category = "Production", meta = (DisplayName = "Game Server URL"))
     FString GameServerUrl;
@@ -47,6 +47,18 @@ public:
     /** Your endpoint that takes {player_email, usd_amount} and returns {checkout_url} for real-money top-ups. */
     UPROPERTY(Config, EditAnywhere, Category = "Production", meta = (DisplayName = "Checkout Session Endpoint"))
     FString CheckoutSessionEndpoint;
+
+    /** Off: the sandbox is called directly with your sandbox key (Development builds only). On: sandbox calls
+     *  go to the Game Server URL too, exactly as in production, and the game needs no key at all. Turn it
+     *  on to test your server, and for a Shipping build that plays against the sandbox. */
+    UPROPERTY(Config, EditAnywhere, Category = "Environment", meta = (DisplayName = "Use Game Server in Sandbox"))
+    bool bUseGameServerInSandbox = false;
+
+    /** The store this build is sold in. Your server gets it as X-Invo-Storefront and picks that store's key:
+     *  steam, google_play, app_store, playstation, xbox, nintendo_switch, epic_games_store, web or platform.
+     *  Empty: google_play on Android, app_store on iOS, steam elsewhere. */
+    UPROPERTY(Config, EditAnywhere, Category = "Production")
+    FString Storefront;
 
     /** Older single game id, used for the hosted-approval return scheme and when the per-environment id is empty. */
     UPROPERTY(Config, EditAnywhere, Category = "Hosted Approval")

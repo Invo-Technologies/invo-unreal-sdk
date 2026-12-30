@@ -9,8 +9,11 @@
 #include "InvoHttp.h"
 #include "InvoMock.h"
 #include "InvoSubsystem.h"
+#include "InvoSDKSettings.h"
 #include "InvoTypes.h"
 #include "Dom/JsonObject.h"
+#include "Engine/GameInstance.h"
+#include "UObject/Package.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "HAL/FileManager.h"
@@ -159,6 +162,75 @@ bool FInvoKeyTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("case-sensitive"), UInvoLibrary::KeyEnvironment(TEXT("IVSDK_TEST_abc")).IsEmpty());
     TestTrue(TEXT("request ids are unique"), UInvoLibrary::NewClientRequestId() != UInvoLibrary::NewClientRequestId());
     TestTrue(TEXT("request id prefix"), UInvoLibrary::NewClientRequestId().StartsWith(TEXT("unreal-")));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInvoKeyGuardTest, "InvoSDK.Core.KeyGuard", INVO_TEST_FLAGS)
+bool FInvoKeyGuardTest::RunTest(const FString& Parameters)
+{
+    // The rule Shipping builds enforce. Made-up keys only.
+    const FString Url = TEXT("https://api.example.com/api/shop");
+    const auto Problem = [&Url](const TCHAR* Name, const TCHAR* Value)
+    {
+        TMap<FString, FString> Headers;
+        Headers.Add(Name, Value);
+        return UInvoLibrary::SecretKeyProblem(Url, Headers, FString());
+    };
+    TestFalse(TEXT("game header"), Problem(TEXT("X-Game-Secret-Key"), TEXT("ivsdk_test_MADEUP")).IsEmpty());
+    TestFalse(TEXT("app header, any case"), Problem(TEXT("x-app-secret-key"), TEXT("ivsdk_live_MADEUP")).IsEmpty());
+    TestFalse(TEXT("a key of another shape"), Problem(TEXT("X-Game-Secret-Key"), TEXT("MADEUP")).IsEmpty());
+    TestFalse(TEXT("a key in another header"), Problem(TEXT("Authorization"), TEXT("Bearer ivsdk_live_MADEUP")).IsEmpty());
+    TestFalse(TEXT("the key is not repeated"), Problem(TEXT("X-Game-Secret-Key"), TEXT("ivsdk_test_MADEUP")).Contains(TEXT("MADEUP")));
+    TestTrue(TEXT("your own session is fine"), Problem(TEXT("Authorization"), TEXT("Bearer my-session")).IsEmpty());
+    TestTrue(TEXT("an empty key header is no key"), Problem(TEXT("X-Game-Secret-Key"), TEXT("")).IsEmpty());
+
+    const TMap<FString, FString> None;
+    TestFalse(TEXT("in the address"), UInvoLibrary::SecretKeyProblem(TEXT("https://x.example/?game_secret=MADEUP"), None, FString()).IsEmpty());
+    TestFalse(TEXT("in the body"), UInvoLibrary::SecretKeyProblem(Url, None, TEXT("{\"game_secret\":\"MADEUP\"}")).IsEmpty());
+    TestTrue(TEXT("the empty field the SDK sends your server"), UInvoLibrary::SecretKeyProblem(Url, None, TEXT("{\"game_secret\":\"\"}")).IsEmpty());
+    TestTrue(TEXT("no key"), UInvoLibrary::SecretKeyProblem(Url, None, TEXT("{\"item_id\":\"sword_001\"}")).IsEmpty());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInvoGameServerTest, "InvoSDK.Core.GameServer", INVO_TEST_FLAGS)
+bool FInvoGameServerTest::RunTest(const FString& Parameters)
+{
+    UInvoSDKSettings* Settings = GetMutableDefault<UInvoSDKSettings>();
+    const FString WasUrl = Settings->GameServerUrl;
+    const FString WasStore = Settings->Storefront;
+    const bool bWasSandbox = Settings->bUseGameServerInSandbox;
+
+    UInvoSubsystem* Invo = NewObject<UInvoSubsystem>(NewObject<UGameInstance>(GetTransientPackage()));
+
+    // The setting decides where sandbox calls go.
+    Settings->bUseGameServerInSandbox = false;
+    TestFalse(TEXT("sandbox goes direct"), Invo->UsesGameServer());
+    Settings->bUseGameServerInSandbox = true;
+    TestTrue(TEXT("sandbox through your server"), Invo->UsesGameServer());
+    Settings->GameServerUrl = FString();
+    TestFalse(TEXT("needs an address"), Invo->IsCommerceReady());
+    Settings->GameServerUrl = TEXT("http://localhost:3000");
+    TestTrue(TEXT("needs no key"), Invo->IsCommerceReady());
+
+    Settings->Storefront = TEXT(" Epic_Games_Store ");
+    TestEqual(TEXT("storefront"), UInvoSubsystem::GetStorefront(), FString(TEXT("epic_games_store")));
+
+    TestTrue(TEXT("your session"), Invo->SetGameServerHeader(TEXT("Authorization"), TEXT("Bearer my-session")));
+    TestTrue(TEXT("removed"), Invo->SetGameServerHeader(TEXT("Authorization"), FString()));
+    AddExpectedError(TEXT("Game server header refused"), EAutomationExpectedErrorFlags::Contains, 3);
+    TestFalse(TEXT("no key header"), Invo->SetGameServerHeader(TEXT("X-Game-Secret-Key"), TEXT("MADEUP")));
+    TestFalse(TEXT("no key in another header"), Invo->SetGameServerHeader(TEXT("X-Mine"), TEXT("ivsdk_test_MADEUP")));
+    TestFalse(TEXT("no strange names"), Invo->SetGameServerHeader(TEXT("X Mine:"), TEXT("a")));
+
+    FString Code;
+    Invo->CallGameServerNative(TEXT("GET"), TEXT("api/shop"), FString(), [&Code](const FInvoResult& R) { Code = R.Error.Code; });
+    TestEqual(TEXT("a path starts with /"), Code, FString(TEXT("INVALID_INPUT")));
+    Invo->CallGameServerNative(TEXT("POST"), TEXT("/api/shop"), TEXT("[1]"), [&Code](const FInvoResult& R) { Code = R.Error.Code; });
+    TestEqual(TEXT("a body is a JSON object"), Code, FString(TEXT("INVALID_INPUT")));
+
+    Settings->GameServerUrl = WasUrl;
+    Settings->Storefront = WasStore;
+    Settings->bUseGameServerInSandbox = bWasSandbox;
     return true;
 }
 
