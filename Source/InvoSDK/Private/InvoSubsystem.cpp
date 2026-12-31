@@ -287,6 +287,17 @@ void UInvoSubsystem::StoreToken(const FString& Token, const FString& IdentityId,
     bTokenCameFirst = !bPlayerCameFirst;
     bPlayerCameFirst = false;
     bTokenIsOld = false;
+    bTokenInDoubt = bCalledAgain;
+    bCalledAgain = false;
+    if (bPlayerInDoubt)
+    {
+        // What was asked since the change may be about the earlier player.
+        bPlayerInDoubt = false;
+        ++PlayerChanges;
+        EndRefresh(false);
+        OnActivePlayerChanged.Broadcast();
+        OnActivePlayerChangedNative.Broadcast();
+    }
     if (!PlayerToken.IsEmpty())
     {
         OnLoggedIn.Broadcast(IdentityId);
@@ -303,9 +314,13 @@ void UInvoSubsystem::SetActivePlayer(const FString& Email, const FString& Phone,
     const bool bSamePlayer = PlayerEmail.Equals(Before, ESearchCase::IgnoreCase);
     if (bSamePlayer && !bTokenCameFirst)
     {
+        bCalledAgain = true;
         return; // a new phone number or name, or a sign-in whose token comes next
     }
     bPlayerCameFirst = !bTokenCameFirst;
+    bPlayerInDoubt = !bSamePlayer && bTokenCameFirst && bTokenInDoubt;
+    bTokenInDoubt = false;
+    bCalledAgain = bSamePlayer;
     bTokenCameFirst = false;
     if (!bPlayerCameFirst)
     {
@@ -465,6 +480,8 @@ void UInvoSubsystem::LoginSandboxNative(const FString& Email, const FString& Pho
         WeakThis->PayloadLogin = -1;
         WeakThis->SetActivePlayer(Email, Phone, DisplayName);
         WeakThis->bPlayerCameFirst = true;
+        WeakThis->bPlayerInDoubt = false;
+        WeakThis->bCalledAgain = false;
         WeakThis->StoreToken(Token, IdentityId, Login);
         Done(Result);
     });

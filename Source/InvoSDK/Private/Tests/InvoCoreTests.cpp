@@ -539,10 +539,16 @@ bool FInvoPlayerChangeTest::RunTest(const FString& Parameters)
         Net.Answer(2, 200, Coins5);
         TestTrue(TEXT("and given"), Got.bOk && Got.Object()->GetArrayField(TEXT("balances"))[0]->AsObject()->GetStringField(TEXT("available_balance")) == TEXT("5"));
 
-        // A signs in once more before.
+        // A signs in twice more before.
         Start();
         SignIn(TEXT("a@example.com"), TEXT("+15555550101"), TEXT("token-a2"));
+        SignIn(TEXT("a@example.com"), TEXT("+15555550101"), TEXT("token-a2"));
+        FInvoResult Early;
+        Invo->OnActivePlayerChangedNative.AddLambda([&] { Invo->GetPendingCollectNative([&Early](const FInvoResult& Result) { Early = Result; }); });
+        const int32 Next = Net.Asked.Num();
         BSignsIn();
+        Net.Answer(Next, 200, TEXT("{\"pending\":[{\"transfer_id\":\"T1\"}]}"));
+        TestTrue(TEXT("a list asked with A's second token is not given to B"), Early.bOk == Net.Asked[Next].EndsWith(TEXT("token-b")));
         Invo->GetBalanceNative(Done);
         TestTrue(TEXT("B's token is taken for B's"), Net.LastAsked(TEXT("/api/sdk/balance token-b")));
 

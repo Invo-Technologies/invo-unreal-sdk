@@ -307,6 +307,11 @@ private:
     /** A sign-in is two calls, SetPlayerToken and SetActivePlayer, in either order. */
     bool bTokenCameFirst = false;
     bool bPlayerCameFirst = false;
+    /** A second SetActivePlayer for the same player, then a token: theirs, or the next player's? */
+    bool bCalledAgain = false;
+    bool bTokenInDoubt = false;
+    /** The player changed with such a token. */
+    bool bPlayerInDoubt = false;
     /** Whose token it is, as far as known. */
     FString TokenEmail;
     /** The player changed, and their own token is not set yet. */
