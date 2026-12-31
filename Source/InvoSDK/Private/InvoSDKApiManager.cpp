@@ -1,4 +1,5 @@
 ﻿#include "InvoSDKApiManager.h"
+#include "InvoLibrary.h"
 #include "HttpModule.h"
 #include "Interfaces/IHttpResponse.h"
 #include "Modules/ModuleManager.h"
@@ -6,7 +7,7 @@
 #include "Serialization/JsonSerializer.h"
 
 UInvoSDKApiManager* UInvoSDKApiManager::InvoRequest(
-    UObject* /*WorldContextObject*/,
+    UObject* WorldContextObject,
     const FString& BaseUrl,
     const FString& Endpoint,
     const TMap<FString, FString>& Headers,
@@ -19,11 +20,27 @@ UInvoSDKApiManager* UInvoSDKApiManager::InvoRequest(
     Node->RequestHeaders = Headers;
     Node->RequestBody = Body;
     Node->RequestMethod = Method;
+    // Keeps the node alive until it answers. Without it, a C++ caller that holds no reference can
+    // lose the answer to the garbage collector.
+    Node->RegisterWithGameInstance(WorldContextObject);
     return Node;
 }
 
 void UInvoSDKApiManager::Activate()
 {
+    const FString KeyProblem = UInvoLibrary::SecretKeyProblem(RequestBaseUrl + RequestEndpoint, RequestHeaders, RequestBody);
+    if (!KeyProblem.IsEmpty())
+    {
+#if UE_BUILD_SHIPPING
+        FJsonObjectWrapper NoJson;
+        OnFail.Broadcast(KeyProblem, -1, false, NoJson);
+        SetReadyToDestroy();
+        return;
+#else
+        UE_LOG(LogTemp, Warning, TEXT("InvoSDK: this request carries an INVO secret key. It works in this build and is refused in a Shipping build. Call your own game server instead (UInvoSubsystem, Game Server URL)."));
+#endif
+    }
+
     if (!FModuleManager::Get().IsModuleLoaded("HTTP"))
     {
         FModuleManager::Get().LoadModule("HTTP");

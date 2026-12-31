@@ -17,7 +17,9 @@ DEFINE_LOG_CATEGORY_STATIC(LogInvo, Log, All);
 
 namespace
 {
+#if !UE_BUILD_SHIPPING
     const TCHAR* SecretEnvVar = TEXT("INVO_SANDBOX_SECRET");
+#endif
 
     bool IsPresent(const FString& Value)
     {
@@ -107,6 +109,9 @@ bool UInvoSubsystem::Setup(EInvoEnvironment InEnvironment, const FString& BaseUr
 
 FString UInvoSubsystem::ResolveSandboxSecret()
 {
+#if UE_BUILD_SHIPPING
+    return FString(); // a finished game never even reads a key
+#else
     FString Secret = FPlatformMisc::GetEnvironmentVariable(SecretEnvVar);
     Secret.TrimStartAndEndInline();
     if (Secret.IsEmpty())
@@ -115,7 +120,143 @@ FString UInvoSubsystem::ResolveSandboxSecret()
         Secret.TrimStartAndEndInline();
     }
     return Secret;
+#endif
 }
+
+// ---------------------------------------------------------------- your game server
+
+bool UInvoSubsystem::UsesGameServer() const
+{
+    return Environment == EInvoEnvironment::Production || GetDefault<UInvoSDKSettings>()->bUseGameServerInSandbox;
+}
+
+FString UInvoSubsystem::GetStorefront()
+{
+    const FString Set = GetDefault<UInvoSDKSettings>()->Storefront.TrimStartAndEnd().ToLower();
+    if (!Set.IsEmpty())
+    {
+        return Set;
+    }
+#if PLATFORM_ANDROID
+    return TEXT("google_play");
+#elif PLATFORM_IOS
+    return TEXT("app_store");
+#else
+    return TEXT("steam");
+#endif
+}
+
+bool UInvoSubsystem::SetGameServerHeader(const FString& Name, const FString& Value)
+{
+    const FString Key = Name.TrimStartAndEnd();
+    bool bValidName = !Key.IsEmpty();
+    for (TCHAR C : Key)
+    {
+        bValidName = bValidName && ((C >= TEXT('a') && C <= TEXT('z')) || (C >= TEXT('A') && C <= TEXT('Z'))
+            || (C >= TEXT('0') && C <= TEXT('9')) || C == TEXT('-') || C == TEXT('_'));
+    }
+    if (!bValidName || UInvoLibrary::IsSecretKeyHeader(Key) || UInvoLibrary::ContainsSecretKey(Value))
+    {
+        // Without the value: it goes to the log.
+        UE_LOG(LogInvo, Error, TEXT("[Invo] Game server header refused: use a plain header name and your own session, never an INVO secret key."));
+        return false;
+    }
+    const FString Clean = UInvoLibrary::SanitizeHeaderValue(Value.TrimStartAndEnd());
+    if (Clean.IsEmpty())
+    {
+        GameServerExtraHeaders.Remove(Key);
+        return true;
+    }
+    GameServerExtraHeaders.Add(Key, Clean);
+    return true;
+}
+
+void UInvoSubsystem::ClearGameServerHeaders()
+{
+    GameServerExtraHeaders.Empty();
+}
+
+TMap<FString, FString> UInvoSubsystem::GameServerHeaders() const
+{
+    TMap<FString, FString> Headers;
+    Headers.Add(TEXT("X-Invo-Storefront"), GetStorefront());
+    // FString keys ignore case, so this replaces a header of the same name.
+    Headers.Append(GameServerExtraHeaders);
+    return Headers;
+}
+
+TMap<FString, FString> UInvoSubsystem::GameServerAuth() const
+{
+    TMap<FString, FString> Headers = PlayerAuth();
+    Headers.Append(GameServerHeaders());
+    return Headers;
+}
+
+TSharedPtr<FInvoHttp> UInvoSubsystem::GameServer()
+{
+    if (!GameServerHttp.IsValid())
+    {
+        GameServerHttp = MakeShared<FInvoHttp>();
+        GameServerHttp->Configure(GetDefault<UInvoSDKSettings>()->GameServerUrl.TrimStartAndEnd());
+    }
+    return GameServerHttp;
+}
+
+FString UInvoSubsystem::ResolveTokenEndpoint() const
+{
+    const UInvoSDKSettings* Settings = GetDefault<UInvoSDKSettings>();
+    const FString Endpoint = Settings->PlayerTokenEndpoint.TrimStartAndEnd();
+    FString Server = Settings->GameServerUrl.TrimStartAndEnd();
+    if (!Endpoint.IsEmpty() || Server.IsEmpty() || !UsesGameServer())
+    {
+        return Endpoint;
+    }
+    Server.RemoveFromEnd(TEXT("/"));
+    return Server + TEXT("/api/sdk/player-token");
+}
+
+void UInvoSubsystem::CallGameServer(const FString& Verb, const FString& Path, const FString& BodyJson, const FInvoResultDelegate& OnDone)
+{
+    CallGameServerNative(Verb, Path, BodyJson, [OnDone](const FInvoResult& Result) { OnDone.ExecuteIfBound(Result); });
+}
+
+void UInvoSubsystem::CallGameServerNative(const FString& Verb, const FString& Path, const FString& BodyJson, FInvoResultCallback InDone)
+{
+    FInvoResultCallback Done = WrapNative(MoveTemp(InDone));
+    const FString Server = GetDefault<UInvoSDKSettings>()->GameServerUrl.TrimStartAndEnd();
+    const FString Problem = Server.IsEmpty()
+        ? FString(TEXT("Set Game Server URL in Project Settings > Plugins > Invo SDK."))
+        : UInvoLibrary::SecureBaseUrlProblem(Server);
+    if (!Problem.IsEmpty())
+    {
+        Done(Fail(FInvoError::Make(Problem, TEXT("NO_GAME_SERVER"))));
+        return;
+    }
+    const bool bGet = Verb.Equals(TEXT("GET"), ESearchCase::IgnoreCase);
+    if ((!bGet && !Verb.Equals(TEXT("POST"), ESearchCase::IgnoreCase)) || !Path.StartsWith(TEXT("/")))
+    {
+        Done(Fail(FInvoError::Make(TEXT("Use GET or POST, and a Path that starts with /."), TEXT("INVALID_INPUT"))));
+        return;
+    }
+    if (bGet)
+    {
+        GameServer()->Get(Path, GameServerHeaders(), MoveTemp(Done));
+        return;
+    }
+    TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
+    if (!BodyJson.IsEmpty())
+    {
+        TSharedRef<TJsonReader<TCHAR>> Reader = TJsonReaderFactory<TCHAR>::Create(BodyJson);
+        if (!FJsonSerializer::Deserialize(Reader, Body) || !Body.IsValid())
+        {
+            Done(Fail(FInvoError::Make(TEXT("BodyJson is not a JSON object."), TEXT("INVALID_INPUT"))));
+            return;
+        }
+    }
+    GameServer()->Post(Path, Body, GameServerHeaders(), false, MoveTemp(Done));
+}
+
+// ---------------------------------------------------------------- routing
 
 FString UInvoSubsystem::CommerceProblem() const
 {
@@ -123,10 +264,10 @@ FString UInvoSubsystem::CommerceProblem() const
     {
         return FString();
     }
-    if (Environment == EInvoEnvironment::Sandbox)
+    if (!UsesGameServer())
     {
 #if UE_BUILD_SHIPPING
-        return TEXT("Direct sandbox mode is disabled in Shipping builds: a key inside a shipped game is exposed to every player. Use production with your game server.");
+        return TEXT("Direct sandbox mode is disabled in Shipping builds: a key inside a shipped game is exposed to every player. Use your game server: production, or the sandbox with \"Use Game Server in Sandbox\" on.");
 #else
         const FString Secret = ResolveSandboxSecret();
         if (Secret.IsEmpty())
@@ -144,7 +285,7 @@ FString UInvoSubsystem::CommerceProblem() const
     Server.TrimStartAndEndInline();
     if (Server.IsEmpty())
     {
-        return TEXT("Set Game Server URL in Project Settings > Plugins > Invo SDK: in production the store, send and transfer calls go through your game server.");
+        return TEXT("Set Game Server URL in Project Settings > Plugins > Invo SDK: the store, send and transfer calls go through your game server.");
     }
     return UInvoLibrary::SecureBaseUrlProblem(Server);
 }
@@ -159,22 +300,17 @@ bool UInvoSubsystem::CommerceRoute(TSharedPtr<FInvoHttp>& OutHttp, TMap<FString,
     const FString Problem = CommerceProblem();
     if (!Problem.IsEmpty())
     {
-        OutError = FInvoError::Make(Problem, Environment == EInvoEnvironment::Sandbox ? TEXT("SANDBOX_ONLY") : TEXT("NO_GAME_SERVER"));
+        OutError = FInvoError::Make(Problem, UsesGameServer() ? TEXT("NO_GAME_SERVER") : TEXT("SANDBOX_ONLY"));
         return false;
     }
-    if (Environment == EInvoEnvironment::Sandbox || Http->HasTransportOverride())
+    if (!UsesGameServer() || Http->HasTransportOverride())
     {
         OutHttp = Http;
         OutAuth.Add(TEXT("X-Game-Secret-Key"), Http->HasTransportOverride() ? TEXT("mock-secret") : ResolveSandboxSecret());
         return true;
     }
-    if (!GameServerHttp.IsValid())
-    {
-        GameServerHttp = MakeShared<FInvoHttp>();
-        GameServerHttp->Configure(GetDefault<UInvoSDKSettings>()->GameServerUrl.TrimStartAndEnd());
-    }
-    OutHttp = GameServerHttp;
-    OutAuth = PlayerAuth();
+    OutHttp = GameServer();
+    OutAuth = GameServerAuth();
     return true;
 }
 
@@ -300,8 +436,7 @@ void UInvoSubsystem::LoginViaBackend(const FString& PayloadJson, const FInvoResu
 void UInvoSubsystem::LoginViaBackendNative(const FString& PayloadJson, FInvoResultCallback InDone)
 {
     FInvoResultCallback Done = WrapNative(MoveTemp(InDone));
-    FString Endpoint = GetDefault<UInvoSDKSettings>()->PlayerTokenEndpoint;
-    Endpoint.TrimStartAndEndInline();
+    const FString Endpoint = ResolveTokenEndpoint();
     if (Endpoint.IsEmpty())
     {
         Done(Fail(FInvoError::Make(TEXT("No Player Token Endpoint configured. Set it in Project Settings > Plugins > Invo SDK to an endpoint on YOUR backend that mints player tokens."), TEXT("NO_TOKEN_ENDPOINT"))));
@@ -318,7 +453,7 @@ void UInvoSubsystem::LoginViaBackendNative(const FString& PayloadJson, FInvoResu
         }
     }
     TWeakObjectPtr<UInvoSubsystem> WeakThis(this);
-    Http->PostUrl(Endpoint, Payload, {}, [WeakThis, Endpoint, PayloadJson, Done](const FInvoResult& Result)
+    Http->PostUrl(Endpoint, Payload, GameServerHeaders(), [WeakThis, Endpoint, PayloadJson, Done](const FInvoResult& Result)
     {
         if (!Result.bOk || !WeakThis.IsValid())
         {
@@ -412,7 +547,7 @@ void UInvoSubsystem::RefreshToken(TFunction<void(bool)> Done)
         FJsonSerializer::Deserialize(Reader, Payload);
     }
     TWeakObjectPtr<UInvoSubsystem> WeakThis(this);
-    Http->PostUrl(TokenEndpoint, Payload, {}, [WeakThis](const FInvoResult& Result)
+    Http->PostUrl(TokenEndpoint, Payload, GameServerHeaders(), [WeakThis](const FInvoResult& Result)
     {
         if (!WeakThis.IsValid())
         {
@@ -765,8 +900,8 @@ void UInvoSubsystem::GetGameItemsNative(FInvoResultCallback InDone)
 {
     FInvoResultCallback Done = WrapNative(MoveTemp(InDone));
     TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
-    // The sandbox route reads the key from the body too; in production your game server fills it in.
-    Body->SetStringField(TEXT("game_secret"), Environment == EInvoEnvironment::Sandbox && !Http->HasTransportOverride() ? ResolveSandboxSecret() : FString());
+    // INVO reads the key from the body here. Your game server fills it in when the call goes there.
+    Body->SetStringField(TEXT("game_secret"), !UsesGameServer() && !Http->HasTransportOverride() ? ResolveSandboxSecret() : FString());
     CommercePost(TEXT("/api/v1/game-items/list"), Body, true, MoveTemp(Done));
 }
 
@@ -802,7 +937,7 @@ void UInvoSubsystem::OpenCheckoutNative(const FString& UsdAmount, FInvoResultCal
         WeakThis->OpenCheckoutUrl(Result, Done);
     };
 
-    if (Environment == EInvoEnvironment::Production && !Http->HasTransportOverride())
+    if (UsesGameServer() && !Http->HasTransportOverride())
     {
         FString Endpoint = GetDefault<UInvoSDKSettings>()->CheckoutSessionEndpoint;
         Endpoint.TrimStartAndEndInline();
@@ -811,7 +946,7 @@ void UInvoSubsystem::OpenCheckoutNative(const FString& UsdAmount, FInvoResultCal
             Done(Fail(FInvoError::Make(TEXT("Real-money purchases need a server endpoint: set Checkout Session Endpoint in Project Settings > Plugins > Invo SDK."), TEXT("NO_CHECKOUT_ENDPOINT"))));
             return;
         }
-        Http->PostUrl(Endpoint, Body, PlayerAuth(), MoveTemp(OnSession));
+        Http->PostUrl(Endpoint, Body, GameServerAuth(), MoveTemp(OnSession));
         return;
     }
     CommercePost(TEXT("/api/checkout/sessions"), Body, false, MoveTemp(OnSession));

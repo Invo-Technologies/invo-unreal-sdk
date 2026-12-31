@@ -28,9 +28,11 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FInvoRequestFailed, const FInvoError
  *    player's token, and your server attaches the ivsdk_live_ key. A production key never ships
  *    in a build, and Shipping builds refuse direct mode.
  *
- * Every call answers once on its delegate with an FInvoResult. Money calls are never retried
- * automatically; a failure there is ambiguous about the money, so read the status before telling
- * the player it failed.
+ * Every call answers once on its delegate with an FInvoResult. PurchaseItem, InitiateSend and
+ * InitiateTransfer are sent again after a network error or a 429/5xx, always with the same
+ * ClientRequestId, so INVO acts on them once. Checkout, claims, settling and phone changes are
+ * never sent again. A failure can still be ambiguous about the money: read the status, or call
+ * again with the same ClientRequestId, before telling the player it failed.
  */
 UCLASS()
 class INVOSDK_API UInvoSubsystem : public UGameInstanceSubsystem
@@ -96,6 +98,34 @@ public:
     UFUNCTION(BlueprintPure, Category = "InvoSDK|Config")
     bool IsOfflineMock() const { return bOfflineMock; }
 
+    // ---------------- your game server ----------------
+
+    /** True when calls that need the Platform API key go to your Game Server URL: always in production,
+     *  and in the sandbox when "Use Game Server in Sandbox" is on. */
+    UFUNCTION(BlueprintPure, Category = "InvoSDK|Game Server")
+    bool UsesGameServer() const;
+
+    /** Adds a header to every request to your own server, so it can tell which signed-in player is asking,
+     *  e.g. Authorization = "Bearer " + your session token. Your own login, not an INVO token: only INVO can
+     *  check those. It replaces the header of the same name. An empty Value removes it. An INVO secret key
+     *  is refused, in every build. Never sent to INVO. */
+    UFUNCTION(BlueprintCallable, Category = "InvoSDK|Game Server")
+    bool SetGameServerHeader(const FString& Name, const FString& Value);
+
+    /** Forgets every header from SetGameServerHeader. Call it when the player signs out. */
+    UFUNCTION(BlueprintCallable, Category = "InvoSDK|Game Server")
+    void ClearGameServerHeaders();
+
+    /** Calls any address on your own server: Game Server URL + Path ("/api/shop"). Verb is GET or POST.
+     *  BodyJson is a JSON object, or empty. No key and no INVO token is sent, only your own headers.
+     *  A POST is never sent twice. */
+    UFUNCTION(BlueprintCallable, Category = "InvoSDK|Game Server", meta = (AutoCreateRefTerm = "OnDone"))
+    void CallGameServer(const FString& Verb, const FString& Path, const FString& BodyJson, const FInvoResultDelegate& OnDone);
+
+    /** What your server gets as X-Invo-Storefront. */
+    UFUNCTION(BlueprintPure, Category = "InvoSDK|Game Server")
+    static FString GetStorefront();
+
     // ---------------- player ----------------
 
     /** Hand the SDK a player token your backend minted. */
@@ -112,7 +142,8 @@ public:
     UFUNCTION(BlueprintPure, Category = "InvoSDK|Player")
     void GetActivePlayer(FString& Email, FString& Phone, FString& DisplayName) const { Email = PlayerEmail; Phone = PlayerPhone; DisplayName = PlayerName; }
 
-    /** POSTs PayloadJson (whatever your backend needs) to the Player Token Endpoint, which answers
+    /** POSTs PayloadJson (whatever your backend needs) to the Player Token Endpoint, or when that is empty
+     *  and calls go to your game server, to <Game Server URL>/api/sdk/player-token. It answers
      *  {"token", "identity_id"?}. On success the SDK is logged in and re-mints through the same
      *  endpoint once when a token expires. */
     UFUNCTION(BlueprintCallable, Category = "InvoSDK|Player", meta = (AutoCreateRefTerm = "OnDone"))
@@ -230,6 +261,7 @@ public:
     // ---------------- native ----------------
 
     /** C++ entry points take FInvoResultCallback (lambdas); the Blueprint ones forward to these. */
+    void CallGameServerNative(const FString& Verb, const FString& Path, const FString& BodyJson, FInvoResultCallback Done);
     void GetBalanceNative(FInvoResultCallback Done);
     void GetGameItemsNative(FInvoResultCallback Done);
     void OpenCheckoutNative(const FString& UsdAmount, FInvoResultCallback Done);
@@ -275,7 +307,16 @@ private:
     TSharedPtr<FInvoHttp> Http;
     TSharedPtr<FInvoHttp> GameServerHttp;
 
+    TMap<FString, FString> GameServerExtraHeaders;
+
     TMap<FString, FString> PlayerAuth() const;
+
+    /** Storefront and the game's own headers. Never a key, never sent to INVO. */
+    TMap<FString, FString> GameServerHeaders() const;
+    /** The same, plus the player token when the game set no Authorization header of its own. */
+    TMap<FString, FString> GameServerAuth() const;
+    TSharedPtr<FInvoHttp> GameServer();
+    FString ResolveTokenEndpoint() const;
 
     /** Player-token call with one re-mint + resend on SDK_TOKEN_EXPIRED (a token 401 is refused
      *  before the route runs, so that one resend is safe even for money calls). */

@@ -1,6 +1,8 @@
 #include "InvoLibrary.h"
 #include "Dom/JsonObject.h"
 #include "Misc/Guid.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 bool UInvoLibrary::IsValidMoney(const FString& Value, double MaxValue)
 {
@@ -151,6 +153,42 @@ FString UInvoLibrary::KeyEnvironment(const FString& Key)
         return TEXT("Production");
     }
     return FString();
+}
+
+bool UInvoLibrary::IsSecretKeyHeader(const FString& HeaderName)
+{
+    const FString Name = HeaderName.TrimStartAndEnd();
+    return Name.Equals(TEXT("X-Game-Secret-Key"), ESearchCase::IgnoreCase)
+        || Name.Equals(TEXT("X-App-Secret-Key"), ESearchCase::IgnoreCase);
+}
+
+bool UInvoLibrary::ContainsSecretKey(const FString& Text)
+{
+    return Text.Contains(TEXT("ivsdk_"), ESearchCase::IgnoreCase);
+}
+
+FString UInvoLibrary::SecretKeyProblem(const FString& Url, const TMap<FString, FString>& Headers, const FString& Body)
+{
+    bool bFound = ContainsSecretKey(Url) || ContainsSecretKey(Body)
+        || Url.Contains(TEXT("game_secret="), ESearchCase::IgnoreCase);
+    for (const TPair<FString, FString>& Header : Headers)
+    {
+        // By name as well: an older key can have another shape than ivsdk_...
+        bFound = bFound || ContainsSecretKey(Header.Value)
+            || (IsSecretKeyHeader(Header.Key) && !Header.Value.TrimStartAndEnd().IsEmpty());
+    }
+    if (!bFound && Body.Contains(TEXT("game_secret"), ESearchCase::IgnoreCase))
+    {
+        // The item list takes the key in this field. The SDK sends it empty to your server, which is fine.
+        TSharedPtr<FJsonObject> Object;
+        TSharedRef<TJsonReader<TCHAR>> Reader = TJsonReaderFactory<TCHAR>::Create(Body);
+        FString Value;
+        bFound = FJsonSerializer::Deserialize(Reader, Object) && Object.IsValid()
+            && Object->TryGetStringField(TEXT("game_secret"), Value) && !Value.TrimStartAndEnd().IsEmpty();
+    }
+    return bFound
+        ? FString(TEXT("This request carries an INVO secret key, and a key inside a finished game can be read by every player. It was not sent. Call your own game server instead (Game Server URL)."))
+        : FString();
 }
 
 static double ParseNonNegative(const FString& Text)

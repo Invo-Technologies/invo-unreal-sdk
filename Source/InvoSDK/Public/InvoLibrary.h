@@ -57,6 +57,20 @@ public:
     UFUNCTION(BlueprintPure, Category = "InvoSDK|Security")
     static FString KeyEnvironment(const FString& Key);
 
+    /** True for the two header names INVO reads an app's secret key from: X-Game-Secret-Key and
+     *  X-App-Secret-Key. Upper and lower case do not matter. */
+    UFUNCTION(BlueprintPure, Category = "InvoSDK|Security")
+    static bool IsSecretKeyHeader(const FString& HeaderName);
+
+    /** True when Text holds an INVO secret key (ivsdk_...) anywhere in it. */
+    UFUNCTION(BlueprintPure, Category = "InvoSDK|Security")
+    static bool ContainsSecretKey(const FString& Text);
+
+    /** Why this request must not leave a finished game, or empty when it may: it carries a secret key
+     *  in a header, in the address or in the body. Shipping builds refuse such a request. The text
+     *  never repeats the key. */
+    static FString SecretKeyProblem(const FString& Url, const TMap<FString, FString>& Headers, const FString& Body);
+
     /** Seconds from a 429's `retry_after` body field or Retry-After header, -1 when absent. */
     static double RetryAfterSeconds(const TSharedPtr<FJsonObject>& Body, const FString& RetryAfterHeader);
 

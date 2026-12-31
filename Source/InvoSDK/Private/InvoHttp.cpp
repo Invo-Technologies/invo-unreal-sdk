@@ -93,6 +93,15 @@ void FInvoHttp::Start(const FString& Verb, const FString& PathOrUrl, const TShar
         TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Pending->BodyText);
         FJsonSerializer::Serialize(Body.ToSharedRef(), Writer);
     }
+#if UE_BUILD_SHIPPING
+    // The last check before the network, whatever the caller did.
+    const FString KeyProblem = UInvoLibrary::SecretKeyProblem(Pending->Url, Pending->Headers, Pending->BodyText);
+    if (!KeyProblem.IsEmpty())
+    {
+        Pending->Done(FInvoResult::Failure(FInvoError::Make(KeyProblem, TEXT("SECRET_KEY_IN_SHIPPING_BUILD"))));
+        return;
+    }
+#endif
     Send(Pending);
 }
 
