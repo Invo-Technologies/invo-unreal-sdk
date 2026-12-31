@@ -228,6 +228,12 @@ public:
     UFUNCTION(BlueprintCallable, Category = "InvoSDK|Store", meta = (AutoCreateRefTerm = "OnDone"))
     void CheckOpenSale(const FString& ItemId, const FInvoSaleDelegate& OnDone);
 
+    /** Call this when Sold arrives while the item's screen is closed, so the player did not see it. The next
+     *  CheckOpenSale or BuyItem of this item then answers Sold once and sends nothing. Otherwise the player, who
+     *  thinks the purchase failed, could buy it again. Kept until the game closes. */
+    UFUNCTION(BlueprintCallable, Category = "InvoSDK|Store")
+    void SaleWasNotSeen(const FString& ItemId);
+
     /** One purchase call, for a game that saves its own sales. Use BuyItem otherwise. Prices are decimal
      *  strings; TotalPrice must equal UnitPrice x Quantity. ClientRequestId comes from NewClientRequestId:
      *  save it before the call, and send the same one again until you know how the sale ended. A new ID
@@ -292,6 +298,8 @@ public:
     void CheckOpenSaleNative(const FString& ItemId, FInvoSaleCallback Done);
     /** For a Buy screen: the sale it shows. Buys the saved sale of the item, or this one when none is saved. */
     void BuySaleNative(const FInvoOpenSale& Shown, const FString& ItemName, FInvoSaleCallback Done);
+    /** SaleWasNotSeen for the sale a screen had, also when the player has changed since. */
+    void SaleWasNotSeenNative(const FInvoOpenSale& Sale);
     /** A sale of the active player in the current app and environment, with a new ID. Not saved, not sent. */
     FInvoOpenSale NewSale(const FString& ItemId, int32 Quantity, const FString& UnitPrice) const;
     void InitiateSendNative(const FString& ClientRequestId, const FString& ReceiverPhone, const FString& ReceivingGameId, const FString& Amount, FInvoResultCallback Done);
@@ -331,6 +339,8 @@ private:
 
     /** IDs of the sales on their way, so one is never sent twice at the same time. */
     TSet<FString> SalesOnTheWay;
+    /** Files of sales that ended as sold while nobody was looking. */
+    TSet<FString> SoldUnseen;
 
     /** The purchase call itself, sent once. */
     void SendPurchase(const FString& ClientRequestId, const FString& ItemId, const FString& ItemName, int32 Quantity, const FString& UnitPrice, const FString& TotalPrice, FInvoResultCallback Done);

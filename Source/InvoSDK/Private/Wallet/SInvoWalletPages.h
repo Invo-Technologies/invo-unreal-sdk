@@ -111,6 +111,7 @@ private:
     void BuyPack(const TSharedPtr<FJsonObject>& Item);
     /** Counts the confirm screens, so a late answer never changes a newer one. */
     int32 ConfirmRun = 0;
+    static bool IsConfirmShown(const TSharedPtr<SInvoStorePage>& Page, int32 Run);
     void Purchase(int32 Index, const FString& ItemName, const FInvoOpenSale& Sale, TSharedRef<SButton> Buy, TSharedRef<STextBlock> BuyLabel, TSharedRef<STextBlock> Warn);
 };
 

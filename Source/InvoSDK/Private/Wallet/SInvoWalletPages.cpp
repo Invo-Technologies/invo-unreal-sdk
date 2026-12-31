@@ -724,6 +724,11 @@ void SInvoStorePage::BuildItems()
     ItemsPage->AddSlot().AutoHeight().Padding(0, FInvoWalletStyle::Unit, 0, 0) [ Grid ];
 }
 
+bool SInvoStorePage::IsConfirmShown(const TSharedPtr<SInvoStorePage>& Page, int32 Run)
+{
+    return Page.IsValid() && Page->ConfirmRun == Run && Page->Confirm->GetVisibility() == EVisibility::Visible;
+}
+
 void SInvoStorePage::ConfirmItem(int32 Index, const FString& Notice)
 {
     UInvoSubsystem* Invo = Ctx->Invo.Get();
@@ -781,9 +786,15 @@ void SInvoStorePage::ConfirmItem(int32 Index, const FString& Notice)
 
     // Opening the screen only asks how an open sale ended. It never buys.
     TWeakPtr<SInvoStorePage> Weak = SharedThis(this);
-    Invo->CheckOpenSaleNative(Item.ItemId, [Weak, Run, Index, Buy, BuyLabel, Warn](EInvoSaleResult Result, const FInvoResult&)
+    TWeakObjectPtr<UInvoSubsystem> WeakInvo(Invo);
+    Invo->CheckOpenSaleNative(Item.ItemId, [Weak, WeakInvo, Sale, Run, Index, Buy, BuyLabel, Warn](EInvoSaleResult Result, const FInvoResult&)
     {
         TSharedPtr<SInvoStorePage> Self = Weak.Pin();
+        if (Result == EInvoSaleResult::Sold && !IsConfirmShown(Self, Run) && WeakInvo.IsValid())
+        {
+            WeakInvo->SaleWasNotSeenNative(Sale);
+            return;
+        }
         // After a tap on Buy, the answer to that decides.
         if (!Self.IsValid() || Self->ConfirmRun != Run || !Buy->IsEnabled())
         {
@@ -833,9 +844,15 @@ void SInvoStorePage::Purchase(int32 Index, const FString& ItemName, const FInvoO
     Warn->SetText(FText::GetEmpty());
     TWeakPtr<SInvoStorePage> Weak = SharedThis(this);
     const int32 Run = ConfirmRun;
-    Invo->BuySaleNative(Sale, ItemName, [Weak, Run, Index, Buy, BuyLabel, Warn](EInvoSaleResult Sold, const FInvoResult& Result)
+    TWeakObjectPtr<UInvoSubsystem> WeakInvo(Invo);
+    Invo->BuySaleNative(Sale, ItemName, [Weak, WeakInvo, Sale, Run, Index, Buy, BuyLabel, Warn](EInvoSaleResult Sold, const FInvoResult& Result)
     {
         TSharedPtr<SInvoStorePage> Self = Weak.Pin();
+        if (Sold == EInvoSaleResult::Sold && !IsConfirmShown(Self, Run) && WeakInvo.IsValid())
+        {
+            // The player closed the screen before the answer came. The next one says it first.
+            WeakInvo->SaleWasNotSeenNative(Sale);
+        }
         if (!Self.IsValid())
         {
             return;

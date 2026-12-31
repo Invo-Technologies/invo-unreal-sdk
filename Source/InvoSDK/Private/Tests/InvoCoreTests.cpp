@@ -494,6 +494,14 @@ bool FInvoBuyItemTest::RunTest(const FString& Parameters)
     Next(409, TEXT("{\"error_code\":\"DUPLICATE_REQUEST\",\"original_status\":\"completed\"}"));
     TestTrue(TEXT("learned by the next tap"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Sold);
     TestEqual(TEXT("with its ID"), LastId(), FString(TEXT("other-1")));
+    // Sold while the item's screen was closed: said once more, and nothing is sent.
+    Invo->SaleWasNotSeen(Sword);
+    const int32 Quiet = Fake.Calls.Num();
+    TestTrue(TEXT("told when asked"), Check(Sword) == EInvoSaleResult::Sold);
+    TestTrue(TEXT("told once"), Check(Sword) == EInvoSaleResult::NoOpenSale);
+    Invo->SaleWasNotSeen(Sword);
+    TestTrue(TEXT("told at the next tap"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Sold);
+    TestEqual(TEXT("without a purchase"), Fake.Calls.Num(), Quiet);
     // The answer about one sale never changes another one that took its place.
     TestTrue(TEXT("lost once more"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Checking);
     Sale = Invo->NewSale(Sword, 1, FString());
