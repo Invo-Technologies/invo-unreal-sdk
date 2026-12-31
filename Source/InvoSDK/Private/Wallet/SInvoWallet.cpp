@@ -127,12 +127,59 @@ void SInvoWallet::Construct(const FArguments& InArgs)
         ]
     ];
 
+    AddPages();
+    if (Invo)
+    {
+        Invo->OnActivePlayerChangedNative.AddSP(this, &SInvoWallet::OnPlayerChanged);
+        Invo->OnLoggedInNative.AddSP(this, &SInvoWallet::OnPlayerReady);
+    }
+}
+
+void SInvoWallet::AddPages()
+{
     TSharedRef<FInvoWalletContext> C = Ctx.ToSharedRef();
     AddPage("Store", SAssignNew(Store, SInvoStorePage, C));
     AddPage("Send", SAssignNew(Send, SInvoMovePage, C).bSend(true));
     AddPage("Transfer", SAssignNew(Transfer, SInvoMovePage, C).bSend(false));
     AddPage("Collect", SAssignNew(Collect, SInvoCollectPage, C));
     AddPage("Phone", SNew(SInvoPhonePage, C));
+}
+
+/** New pages for the next player: what the earlier one typed, opened or waits for ends with the old ones.
+ *  A purchase that is already on its way still goes through. */
+void SInvoWallet::OnPlayerChanged()
+{
+    Ctx->LastBalance.Reset();
+    for (const TPair<FName, TSharedPtr<SInvoWalletPage>>& Page : Pages)
+    {
+        PageSwitcher->RemoveSlot(Page.Value.ToSharedRef());
+    }
+    Pages.Reset();
+    PageOrder.Reset();
+    AddPages();
+    ShowAgain();
+}
+
+/** The player's own token is set. */
+void SInvoWallet::OnPlayerReady()
+{
+    if (RootSwitcher->GetActiveWidgetIndex() == 0)
+    {
+        ShowAgain();
+    }
+    else if (Ctx->Wallet.IsValid() && Ctx->Wallet->IsWalletOpen())
+    {
+        Ctx->RefreshBalance();
+    }
+}
+
+void SInvoWallet::ShowAgain()
+{
+    // A closed wallet asks INVO nothing: opening it shows a page anyway.
+    if (Ctx->Wallet.IsValid() && Ctx->Wallet->IsWalletOpen())
+    {
+        ShowPanel(Current);
+    }
 }
 
 void SInvoWallet::AddPage(FName Id, TSharedRef<SInvoWalletPage> Page)
@@ -240,7 +287,7 @@ void SInvoWallet::ShowPanel(FName Panel)
         Tab.Value->SetButtonStyle(Tab.Key == Panel ? &S().TabSelected : &S().Tab);
     }
     UInvoSubsystem* Invo = Ctx->Invo.Get();
-    if (!Invo || !Invo->HasPlayerToken())
+    if (!Invo || !Invo->IsPlayerReady())
     {
         RootSwitcher->SetActiveWidgetIndex(0);
         return;

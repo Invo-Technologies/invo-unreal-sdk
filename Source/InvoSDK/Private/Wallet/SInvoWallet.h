@@ -68,6 +68,10 @@ private:
 
     TSharedRef<SWidget> BuildHeader();
     TSharedRef<SWidget> BuildSignIn();
+    void AddPages();
+    void OnPlayerChanged();
+    void OnPlayerReady();
+    void ShowAgain();
     void AddPage(FName Id, TSharedRef<SInvoWalletPage> Page);
     void SignIn();
 };
