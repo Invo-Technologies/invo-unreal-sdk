@@ -181,7 +181,7 @@ In production your game server passes the purchase on to INVO. For open sales it
 - `GET /api/open-sales` answers 200 with `{"sales":[{"client_request_id","item_id","item_quantity","unit_price"}]}` for the signed-in player. The plugin asks for it when a saved sale can't be read.
 - When a purchase comes with another ID while the player has an unsure sale of that item, first ask INVO how that sale ended. If it is still unsure, or turns out to be sold, answer 400 with `error_code` `SALE_OPEN` and that sale in `"sale"`. Do this for every item, and find the player by your own player ID, not by the email. The plugin then goes on with that sale. Never answer 409 yourself: a 409 is INVO's.
 
-A saved sale protects one device, and the plugin knows the player only by email. `SALE_OPEN` covers the rest: a second device, a changed email, a lost file. Without it, a player with an unsure sale can be charged again in these cases. One case is left: after a changed email, the plugin can't find a sale that your server already knows is sold. In direct sandbox mode there is no such cover.
+A saved sale protects one device, and the plugin knows the player only by email. After a changed email, on a second device or with a lost file, `SALE_OPEN` protects the player while your server doesn't know how the first sale ended. It does not when your server already knows that the first one is sold: the next tap on Buy is then a new sale. So show the player what they already own. In direct sandbox mode there is no such cover.
 
 Without the other two answers, a lost sale stays open until the player taps Buy again, and an item whose saved sale can't be read can't be bought on that device.
 
