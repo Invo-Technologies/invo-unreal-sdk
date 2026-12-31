@@ -165,8 +165,8 @@ EInvoAnswer InvoReadPurchaseAnswer(const FInvoResult& Result, bool bWasUnsure)
     {
         return EInvoAnswer::NotEnoughCoins;
     }
-    // Before the next check: the game server writes every ID down before it sends it to INVO, and says
-    // this only for an ID it never sent. So this sale was not charged, also when an earlier try is unsure.
+    // Before the next check: a game server may answer this only for an ID that INVO never sold.
+    // So this sale was not charged, also when an earlier try is unsure.
     if (E.Code == TEXT("SALE_OPEN"))
     {
         return EInvoAnswer::SaleOpen;
