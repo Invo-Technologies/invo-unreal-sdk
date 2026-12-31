@@ -35,6 +35,8 @@ namespace
     {
         double Balance = 120.0;
         int32 Purchases = 0;
+        /** client_request_ids that were charged: the same one is never charged twice. */
+        TSet<FString> SoldIds;
         int32 GrantSeq = 0;
         TMap<FString, FGrant> Grants;
         /** transaction id -> "approved" | "completed" after a settle. */
@@ -606,7 +608,15 @@ FInvoRawResponse FInvoMock::Handle(const FString& Verb, const FString& Url, cons
     }
     if (Path.EndsWith(TEXT("/api/item-purchases/purchase-item")))
     {
-        ++S.Purchases;
+        const FString SaleId = Str(Body, TEXT("client_request_id"));
+        if (S.SoldIds.Contains(SaleId))
+        {
+            FObj O = Obj();
+            O->SetStringField(TEXT("message"), TEXT("Duplicate client_request_id. Purchase already processed or pending."));
+            O->SetStringField(TEXT("error_code"), TEXT("DUPLICATE_REQUEST"));
+            O->SetStringField(TEXT("original_status"), TEXT("completed"));
+            return Respond(409, O);
+        }
         const double Total = FCString::Atod(*Str(Body, TEXT("total_price")));
         if (Total > S.Balance)
         {
@@ -619,9 +629,15 @@ FInvoRawResponse FInvoMock::Handle(const FString& Verb, const FString& Url, cons
         }
         const double Previous = S.Balance;
         S.Balance -= Total;
+        if (!SaleId.IsEmpty())
+        {
+            S.SoldIds.Add(SaleId);
+        }
+        ++S.Purchases;
         FObj O = Obj();
         O->SetStringField(TEXT("status"), TEXT("success"));
         O->SetStringField(TEXT("transaction_id"), FString::Printf(TEXT("mock-item-txn-%d"), S.Purchases));
+        O->SetStringField(TEXT("order_id"), FString::Printf(TEXT("mock-item-order-%d"), S.Purchases));
         O->SetStringField(TEXT("new_balance"), Money(S.Balance));
         O->SetStringField(TEXT("previous_balance"), Money(Previous));
         O->SetStringField(TEXT("currency_name"), TEXT("Gold Crowns"));

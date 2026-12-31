@@ -2,6 +2,7 @@
 #include "Wallet/InvoWalletUi.h"
 #include "InvoBrowser.h"
 #include "InvoLibrary.h"
+#include "InvoOpenSale.h"
 #include "InvoQrCode.h"
 #include "InvoSubsystem.h"
 #include "Dom/JsonObject.h"
@@ -20,6 +21,7 @@ using namespace InvoUi;
 namespace
 {
     constexpr int32 MaxTransientFailures = 5;
+    const TCHAR* CheckingText = TEXT("We're checking your purchase. You won't be charged twice.");
     constexpr float Gap = FInvoWalletStyle::Unit * 2;
 
     FString HoldMessage(const FString& Reason)
@@ -722,7 +724,7 @@ void SInvoStorePage::BuildItems()
     ItemsPage->AddSlot().AutoHeight().Padding(0, FInvoWalletStyle::Unit, 0, 0) [ Grid ];
 }
 
-void SInvoStorePage::ConfirmItem(int32 Index)
+void SInvoStorePage::ConfirmItem(int32 Index, const FString& Notice)
 {
     UInvoSubsystem* Invo = Ctx->Invo.Get();
     const TArray<FInvoWalletItem> Items = Catalog();
@@ -740,25 +742,27 @@ void SInvoStorePage::ConfirmItem(int32 Index)
     const FInvoWalletItem Item = Items[Index];
     const FString Currency = Ctx->Wallet.IsValid() ? Ctx->Wallet->GetCurrencyName() : FString();
     const FString GameName = Ctx->Wallet.IsValid() ? Ctx->Wallet->GetGameName() : FString();
-    // One client_request_id per purchase intent, reused on retry: a retry must not charge twice.
-    const FString RequestId = UInvoLibrary::NewClientRequestId();
+    // An open sale keeps its ID, quantity and price, however often this screen opens. A new ID could charge twice.
+    FInvoOpenSale Sale = Invo->NewSale(Item.ItemId, 1, Item.Price);
+    Sale.Load();
+    const int32 Run = ++ConfirmRun;
     TSharedRef<STextBlock> Warn = Danger();
     TSharedRef<STextBlock> BuyLabel = Label(TEXT("Buy"), 16, S().OnAccent, true);
     TSharedRef<SButton> Buy = SNew(SButton).ButtonStyle(&S().Primary).HAlign(HAlign_Center) [ BuyLabel ];
     TWeakPtr<SButton> WeakBuy = Buy;
-    Buy->SetOnClicked(FOnClicked::CreateLambda([this, Item, RequestId, WeakBuy, BuyLabel, Warn]
+    Buy->SetOnClicked(FOnClicked::CreateLambda([this, Index, Item, Sale, WeakBuy, BuyLabel, Warn]
     {
         if (TSharedPtr<SButton> Button = WeakBuy.Pin())
         {
-            Purchase(Item, RequestId, Button.ToSharedRef(), BuyLabel, Warn);
+            Purchase(Index, Item.Name, Sale, Button.ToSharedRef(), BuyLabel, Warn);
         }
         return FReply::Handled();
     }));
     Confirm->SetContent(
         SNew(SVerticalBox)
         + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, FInvoWalletStyle::Unit) [ Heading(TEXT("Confirm purchase")) ]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ Row(TEXT("Item"), Item.Name) ]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ Row(TEXT("Price"), FString::Printf(TEXT("%s %s"), *Amount(Item.Price), *Currency)) ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ Row(TEXT("Item"), Sale.Quantity > 1 ? FString::Printf(TEXT("%s x%d"), *Item.Name, Sale.Quantity) : Item.Name) ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ Row(TEXT("Price"), FString::Printf(TEXT("%s %s"), *Amount(Sale.Quantity > 1 ? Sale.TotalPrice() : Sale.UnitPrice), *Currency)) ]
         + SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ Row(TEXT("Player"), Name.IsEmpty() ? Email : Name) ]
         + SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ Row(TEXT("Game"), GameName) ]
         + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0) [ Caption(TEXT("Paid from your in-game balance. This can't be undone.")) ]
@@ -772,17 +776,51 @@ void SInvoStorePage::ConfirmItem(int32 Index)
             ]
             + SHorizontalBox::Slot().FillWidth(1) [ Buy ]
         ]);
+    Warn->SetText(FText::FromString(!Notice.IsEmpty() ? Notice : Sale.bUnsure ? FString(CheckingText) : FString()));
     Confirm->SetVisibility(EVisibility::Visible);
+
+    // Opening the screen only asks how an open sale ended. It never buys.
+    TWeakPtr<SInvoStorePage> Weak = SharedThis(this);
+    Invo->CheckOpenSaleNative(Item.ItemId, [Weak, Run, Index, Buy, Warn](EInvoSaleResult Result, const FInvoResult&)
+    {
+        TSharedPtr<SInvoStorePage> Self = Weak.Pin();
+        // After a tap on Buy, the answer to that decides.
+        if (!Self.IsValid() || Self->ConfirmRun != Run || !Buy->IsEnabled())
+        {
+            return;
+        }
+        switch (Result)
+        {
+        case EInvoSaleResult::Sold:
+            Self->Ctx->NotifyChanged();
+            Self->ConfirmItem(Index, TEXT("Your last purchase of this item went through. Buy again only if you want another one."));
+            return;
+        case EInvoSaleResult::Over:
+            Self->ConfirmItem(Index, TEXT("Your last purchase of this item was refunded or cancelled."));
+            return;
+        case EInvoSaleResult::NeverSold:
+            Self->ConfirmItem(Index, TEXT("Your last purchase of this item did not go through. Nothing was charged."));
+            return;
+        case EInvoSaleResult::ShowAgain:
+            Self->ConfirmItem(Index);
+            return;
+        case EInvoSaleResult::NotSaved:
+            Warn->SetText(FText::FromString(TEXT("Your purchases can't be read right now. Please try again later.")));
+            return;
+        default:
+            return;
+        }
+    });
 }
 
-void SInvoStorePage::Purchase(const FInvoWalletItem& Item, const FString& RequestId, TSharedRef<SButton> Buy, TSharedRef<STextBlock> BuyLabel, TSharedRef<STextBlock> Warn)
+void SInvoStorePage::Purchase(int32 Index, const FString& ItemName, const FInvoOpenSale& Sale, TSharedRef<SButton> Buy, TSharedRef<STextBlock> BuyLabel, TSharedRef<STextBlock> Warn)
 {
     UInvoSubsystem* Invo = Ctx->Invo.Get();
     if (!Invo)
     {
         return;
     }
-    if (!UInvoLibrary::IsValidMoney(Item.Price, UInvoLibrary::MaxItemPrice))
+    if (!UInvoLibrary::IsValidMoney(Sale.UnitPrice, UInvoLibrary::MaxItemPrice))
     {
         Warn->SetText(FText::FromString(TEXT("This item's price is not set up correctly.")));
         return;
@@ -791,31 +829,58 @@ void SInvoStorePage::Purchase(const FInvoWalletItem& Item, const FString& Reques
     BuyLabel->SetText(FText::FromString(TEXT("Processing...")));
     Warn->SetText(FText::GetEmpty());
     TWeakPtr<SInvoStorePage> Weak = SharedThis(this);
-    Invo->PurchaseItemNative(RequestId, Item.ItemId, Item.Name, 1, Item.Price, Item.Price, [Weak, Buy, BuyLabel, Warn](const FInvoResult& Result)
+    const int32 Run = ConfirmRun;
+    Invo->BuySaleNative(Sale, ItemName, [Weak, Run, Index, Buy, BuyLabel, Warn](EInvoSaleResult Sold, const FInvoResult& Result)
     {
         TSharedPtr<SInvoStorePage> Self = Weak.Pin();
         if (!Self.IsValid())
         {
             return;
         }
-        if (Result.bOk || UInvoLibrary::IsDuplicateRequest(Result.Error))
+        if (Sold == EInvoSaleResult::Sold)
         {
-            BuyLabel->SetText(FText::FromString(TEXT("Purchase Complete")));
-            if (!Result.bOk)
-            {
-                Warn->SetText(FText::FromString(TEXT("This purchase already went through.")));
-            }
             Self->Ctx->NotifyChanged();
-            After(Self.ToSharedRef(), 1.2f, [Weak]
+        }
+        if (Self->ConfirmRun != Run)
+        {
+            return; // the player opened another confirm screen: this one is gone
+        }
+        switch (Sold)
+        {
+        case EInvoSaleResult::Sold:
+            BuyLabel->SetText(FText::FromString(TEXT("Purchase Complete")));
+            After(Self.ToSharedRef(), 1.2f, [Weak, Run]
             {
-                if (TSharedPtr<SInvoStorePage> Page = Weak.Pin())
+                TSharedPtr<SInvoStorePage> Page = Weak.Pin();
+                if (Page.IsValid() && Page->ConfirmRun == Run)
                 {
                     Page->Confirm->SetVisibility(EVisibility::Collapsed);
                 }
             });
             return;
+        // These sales have ended, so the screen starts again with the next one.
+        case EInvoSaleResult::NotEnoughCoins:
+            Self->ConfirmItem(Index, TEXT("You do not have enough balance for this item."));
+            return;
+        case EInvoSaleResult::Over:
+            Self->ConfirmItem(Index, TEXT("That purchase was refunded or cancelled."));
+            return;
+        case EInvoSaleResult::NeverSold:
+            Self->ConfirmItem(Index, TEXT("Your last purchase of this item did not go through. Nothing was charged."));
+            return;
+        case EInvoSaleResult::Refused:
+            Self->ConfirmItem(Index, PurchaseCopy(Result.Error));
+            return;
+        case EInvoSaleResult::ShowAgain:
+            Self->ConfirmItem(Index, TEXT("Please check this purchase and tap Buy again."));
+            return;
+        case EInvoSaleResult::NotSaved:
+            Warn->SetText(FText::FromString(TEXT("This purchase could not be saved on your device, so it was not sent.")));
+            break;
+        default:
+            Warn->SetText(FText::FromString(CheckingText));
+            break;
         }
-        Warn->SetText(FText::FromString(PurchaseCopy(Result.Error)));
         BuyLabel->SetText(FText::FromString(TEXT("Try Again")));
         Buy->SetEnabled(true);
     });

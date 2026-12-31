@@ -209,8 +209,10 @@ bool UInvoLibrary::IsInsufficientBalance(const FInvoError& Error)
 
 bool UInvoLibrary::IsDuplicateRequest(const FInvoError& Error)
 {
+    // The words count only when INVO sends no code, which is the case for sends and transfers. With a code
+    // such as IDEMPOTENCY_IN_PROGRESS the first call is not finished, although the text says "duplicate" too.
     return Error.Code == TEXT("DUPLICATE_REQUEST")
-        || (Error.Status == 409 && Error.Message.Contains(TEXT("duplicate"), ESearchCase::IgnoreCase));
+        || (Error.Status == 409 && Error.Code.IsEmpty() && Error.Message.Contains(TEXT("duplicate"), ESearchCase::IgnoreCase));
 }
 
 bool UInvoLibrary::IsPasskeyEnrolmentRequired(const FInvoResult& Result)

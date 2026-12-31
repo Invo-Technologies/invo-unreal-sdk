@@ -281,7 +281,9 @@ namespace InvoUi
     {
         if (IsNetworkError(E)) { return TEXT("No connection. Check your network and try again."); }
         if (IsRateLimited(E)) { return TEXT("Too many attempts. Please wait before trying again."); }
-        if (UInvoLibrary::IsDuplicateRequest(E)) { return TEXT("This purchase already went through."); }
+        if (UInvoLibrary::IsPhoneShareApprovalRequired(E)) { return TEXT("That number is shared with another Invo account and has to be approved with a one-time code first."); }
+        if (E.Code == TEXT("PRICE_CHANGED")) { return TEXT("The price has changed. Nothing was charged."); }
+        if (E.Code == TEXT("ALREADY_OWNED")) { return TEXT("You already own this item. Nothing was charged."); }
         if (E.Status == 401 || E.Status == 403) { return TEXT("This game is not authorised to complete the purchase."); }
         if (E.Status >= 500) { return TEXT("The store is having trouble. Please try again shortly."); }
         if (UInvoLibrary::IsInsufficientBalance(E)) { return TEXT("You do not have enough balance for this item."); }

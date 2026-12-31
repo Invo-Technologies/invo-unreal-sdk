@@ -90,7 +90,8 @@ public:
     virtual void OnShown() override;
 
     void ShowSub(bool bItems);
-    void ConfirmItem(int32 Index);
+    /** Shows what Buy will send: the open sale of this item, or a new one at today's price. */
+    void ConfirmItem(int32 Index, const FString& Notice = FString());
 
 private:
     bool bLoaded = false;
@@ -108,7 +109,9 @@ private:
     TSharedRef<SWidget> PackCard(const TSharedPtr<FJsonObject>& Item);
     TSharedRef<SWidget> Price(const TSharedPtr<FJsonObject>& Item);
     void BuyPack(const TSharedPtr<FJsonObject>& Item);
-    void Purchase(const FInvoWalletItem& Item, const FString& RequestId, TSharedRef<SButton> Buy, TSharedRef<STextBlock> BuyLabel, TSharedRef<STextBlock> Warn);
+    /** Counts the confirm screens, so a late answer never changes a newer one. */
+    int32 ConfirmRun = 0;
+    void Purchase(int32 Index, const FString& ItemName, const FInvoOpenSale& Sale, TSharedRef<SButton> Buy, TSharedRef<STextBlock> BuyLabel, TSharedRef<STextBlock> Warn);
 };
 
 /** The four-step Send and Transfer screens: details, review, approve on your phone (QR), done. */

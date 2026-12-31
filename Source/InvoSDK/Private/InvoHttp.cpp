@@ -24,7 +24,7 @@ static bool IsRetriableStatus(int32 Status)
 
 FString FInvoHttp::UserAgent()
 {
-    return TEXT("invonetwork-unreal-sdk/2.1.1 (+https://invo.network)");
+    return TEXT("invonetwork-unreal-sdk/2.1.2 (+https://invo.network)");
 }
 
 FString FInvoHttp::Configure(const FString& InBaseUrl, int32 InMaxRetries, double InRetryBaseDelay)

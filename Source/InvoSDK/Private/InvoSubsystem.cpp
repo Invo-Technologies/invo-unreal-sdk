@@ -2,6 +2,7 @@
 #include "InvoBrowser.h"
 #include "InvoHttp.h"
 #include "InvoMock.h"
+#include "InvoOpenSale.h"
 #include "InvoLibrary.h"
 #include "InvoSDKSettings.h"
 #include "InvoHostedApproval.h"
@@ -12,6 +13,7 @@
 #include "GenericPlatform/GenericPlatformMisc.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformMisc.h"
+#include "Misc/DateTime.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogInvo, Log, All);
 
@@ -840,6 +842,40 @@ void UInvoSubsystem::PurchaseItem(const FString& ClientRequestId, const FString&
     PurchaseItemNative(ClientRequestId, ItemId, ItemName, Quantity, UnitPrice, TotalPrice, [OnDone](const FInvoResult& Result) { OnDone.ExecuteIfBound(Result); });
 }
 
+/** Why this purchase cannot be sent, or an error without a code when it can. */
+static FInvoError PurchaseProblem(const FString& ClientRequestId, const FString& ItemId, const FString& ItemName, int32 Quantity, const FString& UnitPrice, const FString& TotalPrice)
+{
+    const TCHAR* Labels[] = { TEXT("clientRequestId"), TEXT("itemId"), TEXT("itemName") };
+    const FString* Values[] = { &ClientRequestId, &ItemId, &ItemName };
+    for (int32 i = 0; i < UE_ARRAY_COUNT(Labels); ++i)
+    {
+        if (!IsPresent(*Values[i]))
+        {
+            return FInvoError::InvalidInput(Labels[i], *Values[i], TEXT("is required"));
+        }
+    }
+    if (Quantity < 1 || Quantity > 1000)
+    {
+        return FInvoError::InvalidInput(TEXT("itemQuantity"), FString::FromInt(Quantity), TEXT("must be an integer 1..1000"));
+    }
+    if (!UInvoLibrary::IsValidMoney(UnitPrice, UInvoLibrary::MaxItemPrice))
+    {
+        return FInvoError::InvalidInput(TEXT("unitPrice"), UnitPrice, TEXT("must be a plain decimal > 0 with at most 2 places"));
+    }
+    if (!UInvoLibrary::IsValidMoney(TotalPrice, UInvoLibrary::MaxItemPrice))
+    {
+        return FInvoError::InvalidInput(TEXT("totalPrice"), TotalPrice, TEXT("must be a plain decimal > 0 with at most 2 places"));
+    }
+    // Compare in whole cents so float error cannot decide the +/-0.01 boundary.
+    const int64 Expected = FMath::FloorToInt64(FCString::Atod(*UnitPrice) * Quantity * 100.0 + 0.5);
+    const int64 Total = FMath::FloorToInt64(FCString::Atod(*TotalPrice) * 100.0 + 0.5);
+    if (FMath::Abs(Total - Expected) > 1)
+    {
+        return FInvoError::InvalidInput(TEXT("totalPrice"), TotalPrice, FString::Printf(TEXT("must equal unitPrice x itemQuantity (%s x %d)"), *UnitPrice, Quantity));
+    }
+    return FInvoError();
+}
+
 void UInvoSubsystem::PurchaseItemNative(const FString& ClientRequestId, const FString& ItemId, const FString& ItemName, int32 Quantity, const FString& UnitPrice, const FString& TotalPrice, FInvoResultCallback InDone)
 {
     FInvoResultCallback Done = WrapNative(MoveTemp(InDone));
@@ -847,39 +883,17 @@ void UInvoSubsystem::PurchaseItemNative(const FString& ClientRequestId, const FS
     {
         return;
     }
-    const TCHAR* Labels[] = { TEXT("clientRequestId"), TEXT("itemId"), TEXT("itemName") };
-    const FString* Values[] = { &ClientRequestId, &ItemId, &ItemName };
-    for (int32 i = 0; i < UE_ARRAY_COUNT(Labels); ++i)
+    const FInvoError Problem = PurchaseProblem(ClientRequestId, ItemId, ItemName, Quantity, UnitPrice, TotalPrice);
+    if (!Problem.Code.IsEmpty())
     {
-        if (!IsPresent(*Values[i]))
-        {
-            Done(Fail(FInvoError::InvalidInput(Labels[i], *Values[i], TEXT("is required"))));
-            return;
-        }
-    }
-    if (Quantity < 1 || Quantity > 1000)
-    {
-        Done(Fail(FInvoError::InvalidInput(TEXT("itemQuantity"), FString::FromInt(Quantity), TEXT("must be an integer 1..1000"))));
+        Done(Fail(Problem));
         return;
     }
-    if (!UInvoLibrary::IsValidMoney(UnitPrice, UInvoLibrary::MaxItemPrice))
-    {
-        Done(Fail(FInvoError::InvalidInput(TEXT("unitPrice"), UnitPrice, TEXT("must be a plain decimal > 0 with at most 2 places"))));
-        return;
-    }
-    if (!UInvoLibrary::IsValidMoney(TotalPrice, UInvoLibrary::MaxItemPrice))
-    {
-        Done(Fail(FInvoError::InvalidInput(TEXT("totalPrice"), TotalPrice, TEXT("must be a plain decimal > 0 with at most 2 places"))));
-        return;
-    }
-    // Compare in whole cents so float error cannot decide the +/-0.01 boundary.
-    const int64 Expected = FMath::FloorToInt64(FCString::Atod(*UnitPrice) * Quantity * 100.0 + 0.5);
-    const int64 Total = FMath::FloorToInt64(FCString::Atod(*TotalPrice) * 100.0 + 0.5);
-    if (FMath::Abs(Total - Expected) > 1)
-    {
-        Done(Fail(FInvoError::InvalidInput(TEXT("totalPrice"), TotalPrice, FString::Printf(TEXT("must equal unitPrice x itemQuantity (%s x %d)"), *UnitPrice, Quantity))));
-        return;
-    }
+    SendPurchase(ClientRequestId, ItemId, ItemName, Quantity, UnitPrice, TotalPrice, MoveTemp(Done));
+}
+
+void UInvoSubsystem::SendPurchase(const FString& ClientRequestId, const FString& ItemId, const FString& ItemName, int32 Quantity, const FString& UnitPrice, const FString& TotalPrice, FInvoResultCallback Done)
+{
     TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
     Body->SetStringField(TEXT("client_request_id"), ClientRequestId);
     Body->SetStringField(TEXT("player_email"), PlayerEmail);
@@ -893,7 +907,8 @@ void UInvoSubsystem::PurchaseItemNative(const FString& ClientRequestId, const FS
     {
         Body->SetStringField(TEXT("player_phone"), PlayerPhone);
     }
-    CommercePost(TEXT("/api/item-purchases/purchase-item"), Body, true, [Done](const FInvoResult& Result)
+    // One try only. After a try that got lost, the refusal of an automatic second one would look like a clear no.
+    CommercePost(TEXT("/api/item-purchases/purchase-item"), Body, false, [Done](const FInvoResult& Result)
     {
         if (Result.bOk)
         {
@@ -907,6 +922,290 @@ void UInvoSubsystem::PurchaseItemNative(const FString& ClientRequestId, const FS
             }
         }
         Done(Result);
+    });
+}
+
+// ---------------------------------------------------------------- open sales
+
+/** Saves an open sale the game server sent, in place of the one on this device. */
+static bool TakeOverSale(const FInvoOpenSale& Here, const TSharedPtr<FJsonObject>& Sent)
+{
+    FInvoOpenSale Other = Here;
+    FString ItemId;
+    double Quantity = 0;
+    if (!Sent.IsValid() || !Sent->TryGetStringField(TEXT("item_id"), ItemId) || !ItemId.Equals(Here.Item, ESearchCase::CaseSensitive)
+        || !Sent->TryGetStringField(TEXT("client_request_id"), Other.Id) || !IsPresent(Other.Id)
+        || !Sent->TryGetStringField(TEXT("unit_price"), Other.UnitPrice)
+        || !Sent->TryGetNumberField(TEXT("item_quantity"), Quantity) || Quantity < 1)
+    {
+        return false;
+    }
+    Other.Quantity = static_cast<int32>(Quantity);
+    Other.bUnsure = true; // this device does not know how its tries ended
+    return Other.Save();
+}
+
+bool UInvoSubsystem::GoesStraightToInvo() const
+{
+    return Environment == EInvoEnvironment::Sandbox || Http->HasTransportOverride();
+}
+
+FInvoOpenSale UInvoSubsystem::NewSale(const FString& ItemId, int32 Quantity, const FString& UnitPrice) const
+{
+    FInvoOpenSale Sale;
+    Sale.Id = UInvoLibrary::NewClientRequestId();
+    Sale.App = GameId;
+    Sale.Environment = bOfflineMock ? TEXT("mock") : Environment == EInvoEnvironment::Production ? TEXT("live") : TEXT("test");
+    Sale.Player = FInvoOpenSale::Hash(PlayerEmail.TrimStartAndEnd().ToLower());
+    Sale.Item = ItemId;
+    Sale.Quantity = Quantity;
+    Sale.UnitPrice = UnitPrice;
+    return Sale;
+}
+
+bool UInvoSubsystem::GetOpenSale(const FString& ItemId, int32& Quantity, FString& UnitPrice) const
+{
+    FInvoOpenSale Sale = NewSale(ItemId, 1, FString());
+    if (Sale.Load() != FInvoOpenSale::EFound::Open)
+    {
+        return false;
+    }
+    Quantity = Sale.Quantity;
+    UnitPrice = Sale.UnitPrice;
+    return true;
+}
+
+void UInvoSubsystem::BuyItem(const FString& ItemId, const FString& ItemName, int32 Quantity, const FString& UnitPrice, const FInvoSaleDelegate& OnDone)
+{
+    BuyItemNative(ItemId, ItemName, Quantity, UnitPrice, [OnDone](EInvoSaleResult Sale, const FInvoResult& Result) { OnDone.ExecuteIfBound(Sale, Result); });
+}
+
+void UInvoSubsystem::BuyItemNative(const FString& ItemId, const FString& ItemName, int32 Quantity, const FString& UnitPrice, FInvoSaleCallback Done)
+{
+    BuySaleNative(NewSale(ItemId, Quantity, UnitPrice), ItemName, MoveTemp(Done));
+}
+
+void UInvoSubsystem::BuySaleNative(const FInvoOpenSale& Shown, const FString& ItemName, FInvoSaleCallback Done)
+{
+    auto Refuse = [this, &Done](const FInvoError& Error)
+    {
+        OnRequestFailed.Broadcast(Error);
+        Done(EInvoSaleResult::Refused, Fail(Error));
+    };
+    if (!IsPresent(PlayerEmail))
+    {
+        Refuse(FInvoError::Make(TEXT("No active player. Call SetActivePlayer after your own login."), TEXT("NO_ACTIVE_PLAYER")));
+        return;
+    }
+    FInvoOpenSale Sale = Shown;
+    if (Sale.Load() == FInvoOpenSale::EFound::Unreadable)
+    {
+        // Not the same as "no open sale": a new ID could charge the player again.
+        RepairSale(Sale, MoveTemp(Done));
+        return;
+    }
+    if (Sale.Quantity != Shown.Quantity || !UInvoLibrary::FormatMoney(FCString::Atod(*Sale.UnitPrice)).Equals(UInvoLibrary::FormatMoney(FCString::Atod(*Shown.UnitPrice))))
+    {
+        // An open sale has its own quantity and price. The player has to see them before the tap counts.
+        Done(EInvoSaleResult::ShowAgain, Fail(FInvoError::Make(TEXT("An earlier purchase of this item is still open. Show its quantity and price."), TEXT("SALE_SHOWN_DIFFERENTLY"))));
+        return;
+    }
+    if (SalesOnTheWay.Contains(Sale.Id))
+    {
+        Done(EInvoSaleResult::Checking, Fail(FInvoError::Make(TEXT("This purchase is already on its way."), TEXT("SALE_ON_THE_WAY"))));
+        return;
+    }
+    // Everything that can be refused here is refused before the sale is saved.
+    const FInvoError Problem = PurchaseProblem(Sale.Id, Sale.Item, ItemName, Sale.Quantity, Sale.UnitPrice, Sale.TotalPrice());
+    if (!Problem.Code.IsEmpty())
+    {
+        Refuse(Problem);
+        return;
+    }
+    const FString NotReady = CommerceProblem();
+    if (!NotReady.IsEmpty())
+    {
+        Refuse(FInvoError::Make(NotReady, Environment == EInvoEnvironment::Sandbox ? TEXT("SANDBOX_ONLY") : TEXT("NO_GAME_SERVER")));
+        return;
+    }
+
+    // Saved BEFORE the call, already marked: if the game stops now, the answer is lost.
+    const bool bWasUnsure = Sale.bUnsure;
+    Sale.bUnsure = true;
+    Sale.LastSent = FDateTime::UtcNow().ToUnixTimestamp();
+    Sale.KeyTag = GoesStraightToInvo() ? FInvoOpenSale::Hash(ResolveSandboxSecret()).Left(8) : FString();
+    if (!Sale.Save())
+    {
+        Done(EInvoSaleResult::NotSaved, Fail(FInvoError::Make(TEXT("This purchase could not be saved on this device, so it was not sent."), TEXT("SALE_NOT_SAVED"))));
+        return;
+    }
+    SalesOnTheWay.Add(Sale.Id);
+    TWeakObjectPtr<UInvoSubsystem> WeakThis(this);
+    SendPurchase(Sale.Id, Sale.Item, ItemName, Sale.Quantity, Sale.UnitPrice, Sale.TotalPrice(), [WeakThis, Sale, bWasUnsure, Done](const FInvoResult& Result)
+    {
+        if (!WeakThis.IsValid())
+        {
+            return; // the game is closing: the saved sale is still marked
+        }
+        WeakThis->SalesOnTheWay.Remove(Sale.Id);
+        WeakThis->FinishSale(Sale, InvoReadPurchaseAnswer(Result, bWasUnsure), Result, Done);
+    });
+}
+
+void UInvoSubsystem::FinishSale(const FInvoOpenSale& Sale, EInvoAnswer Answer, const FInvoResult& Result, const FInvoSaleCallback& Done)
+{
+    FInvoOpenSale Now = Sale;
+    switch (Answer)
+    {
+    case EInvoAnswer::Sold:
+        Sale.Remove();
+        Done(EInvoSaleResult::Sold, Result);
+        return;
+    case EInvoAnswer::Over:
+        Sale.Remove();
+        Done(EInvoSaleResult::Over, Result);
+        return;
+    case EInvoAnswer::NotEnoughCoins:
+    case EInvoAnswer::ClearNo:
+        Sale.Remove();
+        OnRequestFailed.Broadcast(Result.Error);
+        Done(Answer == EInvoAnswer::NotEnoughCoins ? EInvoSaleResult::NotEnoughCoins : EInvoSaleResult::Refused, Result);
+        return;
+    case EInvoAnswer::NotNow:
+        Now.bUnsure = false; // the only try, and it was refused
+        Now.Save();
+        OnRequestFailed.Broadcast(Result.Error);
+        Done(EInvoSaleResult::Refused, Result);
+        return;
+    case EInvoAnswer::SaleOpen:
+    {
+        // Another open sale of this item, such as from the player's other device. Go on with that one.
+        const TSharedPtr<FJsonObject>* Other = nullptr;
+        const bool bTaken = Result.Error.Body.JsonObject.IsValid() && Result.Error.Body.JsonObject->TryGetObjectField(TEXT("sale"), Other)
+            && TakeOverSale(Sale, *Other);
+        Done(bTaken ? EInvoSaleResult::ShowAgain : EInvoSaleResult::Checking, Result);
+        return;
+    }
+    case EInvoAnswer::AskServer:
+        AskAboutSale(Sale, Done);
+        return;
+    default:
+        Done(EInvoSaleResult::Checking, Result);
+        return;
+    }
+}
+
+void UInvoSubsystem::CheckOpenSale(const FString& ItemId, const FInvoSaleDelegate& OnDone)
+{
+    CheckOpenSaleNative(ItemId, [OnDone](EInvoSaleResult Sale, const FInvoResult& Result) { OnDone.ExecuteIfBound(Sale, Result); });
+}
+
+void UInvoSubsystem::CheckOpenSaleNative(const FString& ItemId, FInvoSaleCallback Done)
+{
+    FInvoOpenSale Sale = NewSale(ItemId, 1, FString());
+    const FInvoOpenSale::EFound Found = Sale.Load();
+    if (Found == FInvoOpenSale::EFound::Unreadable)
+    {
+        RepairSale(Sale, MoveTemp(Done));
+    }
+    else if (Found == FInvoOpenSale::EFound::Open && Sale.bUnsure)
+    {
+        AskAboutSale(Sale, MoveTemp(Done));
+    }
+    else
+    {
+        Done(EInvoSaleResult::NoOpenSale, FInvoResult::Success(nullptr));
+    }
+}
+
+void UInvoSubsystem::AskAboutSale(const FInvoOpenSale& Sale, FInvoSaleCallback Done)
+{
+    TWeakObjectPtr<UInvoSubsystem> WeakThis(this);
+    const bool bStraight = GoesStraightToInvo();
+    const FString KeyTag = bStraight ? FInvoOpenSale::Hash(ResolveSandboxSecret()).Left(8) : FString();
+    const FString Path = TEXT("/api/item-purchases/order-details?client_request_id=") + FGenericPlatformHttp::UrlEncode(Sale.Id);
+    CommerceGet(Path, [WeakThis, Sale, bStraight, KeyTag, Done](const FInvoResult& Result)
+    {
+        // The player may have tapped Buy since: then that answer decides.
+        FInvoOpenSale Now = Sale;
+        if (!WeakThis.IsValid() || WeakThis->SalesOnTheWay.Contains(Sale.Id)
+            || Now.Load() != FInvoOpenSale::EFound::Open || !Now.Id.Equals(Sale.Id, ESearchCase::CaseSensitive))
+        {
+            Done(EInvoSaleResult::Checking, Result);
+            return;
+        }
+        EInvoAnswer Answer = EInvoAnswer::Unclear;
+        bool bNeverSold = false;
+        if (bStraight)
+        {
+            const TSharedPtr<FJsonObject>* Order = nullptr;
+            FString Status;
+            if (Result.bOk && Result.Object()->TryGetObjectField(TEXT("order"), Order) && (*Order)->TryGetStringField(TEXT("status"), Status))
+            {
+                Answer = InvoReadOrderStatus(Status);
+            }
+            // INVO sends no code with this 404, so the text has to be exact. The key has to be the one the sale
+            // was sent with, and sooner than 15 minutes after the last try it may still be on its way.
+            bNeverSold = !Result.bOk && Result.Error.Status == 404 && Result.Error.Code.IsEmpty()
+                && UInvoLibrary::GetErrorBodyString(Result.Error, TEXT("message")).Equals(TEXT("Order not found"), ESearchCase::CaseSensitive)
+                && Now.KeyTag == KeyTag && FDateTime::UtcNow().ToUnixTimestamp() - Now.LastSent >= 15 * 60;
+        }
+        else if (Result.bOk)
+        {
+            // The game server decides, by its own clock and record. Anything else keeps the sale, also a
+            // 404: a server that does not know the question answers that too.
+            FString State;
+            Result.Object()->TryGetStringField(TEXT("state"), State);
+            Answer = State == TEXT("sold") ? EInvoAnswer::Sold : State == TEXT("over") ? EInvoAnswer::Over : EInvoAnswer::Unclear;
+            bNeverSold = State == TEXT("not_sold");
+        }
+        if (bNeverSold)
+        {
+            Now.Remove();
+            Done(EInvoSaleResult::NeverSold, Result);
+            return;
+        }
+        WeakThis->FinishSale(Now, Answer, Result, Done);
+    });
+}
+
+void UInvoSubsystem::RepairSale(const FInvoOpenSale& Sale, FInvoSaleCallback Done)
+{
+    const FInvoResult Unreadable = Fail(FInvoError::Make(TEXT("The open purchase of this item cannot be read on this device yet, so nothing was sent."), TEXT("SALE_UNREADABLE")));
+    if (GoesStraightToInvo())
+    {
+        // Sandbox: nobody else knows the sale, and no real money is at stake.
+        Done(Sale.MoveAside() ? EInvoSaleResult::ShowAgain : EInvoSaleResult::NotSaved, Unreadable);
+        return;
+    }
+    TWeakObjectPtr<UInvoSubsystem> WeakThis(this);
+    CommerceGet(TEXT("/api/open-sales"), [WeakThis, Sale, Unreadable, Done](const FInvoResult& Result)
+    {
+        const TArray<TSharedPtr<FJsonValue>>* Sales = nullptr;
+        FInvoOpenSale Now = Sale;
+        // Without the server's list the file stays, and this item stays closed.
+        if (!WeakThis.IsValid() || !Result.bOk || !Result.Object()->TryGetArrayField(TEXT("sales"), Sales))
+        {
+            Done(EInvoSaleResult::NotSaved, Unreadable);
+            return;
+        }
+        if (Now.Load() != FInvoOpenSale::EFound::Unreadable)
+        {
+            Done(EInvoSaleResult::ShowAgain, Unreadable);
+            return;
+        }
+        TSharedPtr<FJsonObject> Mine;
+        for (const TSharedPtr<FJsonValue>& Entry : *Sales)
+        {
+            const TSharedPtr<FJsonObject> One = Entry.IsValid() ? Entry->AsObject() : nullptr;
+            FString ItemId;
+            if (One.IsValid() && One->TryGetStringField(TEXT("item_id"), ItemId) && ItemId.Equals(Now.Item, ESearchCase::CaseSensitive))
+            {
+                Mine = One;
+            }
+        }
+        const bool bRepaired = Mine.IsValid() ? TakeOverSale(Now, Mine) : Now.MoveAside();
+        Done(bRepaired ? EInvoSaleResult::ShowAgain : EInvoSaleResult::NotSaved, Unreadable);
     });
 }
 
