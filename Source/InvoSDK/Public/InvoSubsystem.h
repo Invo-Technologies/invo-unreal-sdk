@@ -8,11 +8,39 @@
 class FInvoHttp;
 class FJsonObject;
 struct FInvoRawResponse;
+struct FInvoOpenSale;
+enum class EInvoAnswer : uint8;
+
+/** What BuyItem and CheckOpenSale answer. */
+UENUM(BlueprintType)
+enum class EInvoSaleResult : uint8
+{
+    /** The player bought it, now or in an earlier try. Show it as bought, without a Buy button until the item is opened again. */
+    Sold,
+    /** Nothing was sold. Offer a top up, or a smaller quantity. */
+    NotEnoughCoins,
+    /** Not clear yet. Show "We're checking your purchase. You won't be charged twice." The next BuyItem goes on with this sale. */
+    Checking,
+    /** An earlier try was refunded, cancelled or failed. The next BuyItem is a new sale. */
+    Over,
+    /** An earlier try never went through and cost nothing. The next BuyItem is a new sale. */
+    NeverSold,
+    /** Nothing was sent, or another open sale of this item was found. Show the item again, with GetOpenSale's quantity and price, and call CheckOpenSale: that sale can be sold already. */
+    ShowAgain,
+    /** Nothing was sent: this device cannot save or read the sale, such as a full disk. */
+    NotSaved,
+    /** Nothing was sold. Error says why. */
+    Refused,
+    /** CheckOpenSale only: no sale of this item has an unknown end. */
+    NoOpenSale
+};
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FInvoLoggedIn, const FString&, IdentityId);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FInvoBalanceUpdated, const FInvoResult&, Balance);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FInvoCheckoutOpened, const FString&, Url);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FInvoRequestFailed, const FInvoError&, Error);
+DECLARE_DYNAMIC_DELEGATE_TwoParams(FInvoSaleDelegate, EInvoSaleResult, Sale, const FInvoResult&, Result);
+using FInvoSaleCallback = TFunction<void(EInvoSaleResult, const FInvoResult&)>;
 
 /**
  * The INVO Network API for Unreal: Get it with GetGameInstance()->GetSubsystem<UInvoSubsystem>()
@@ -181,9 +209,42 @@ public:
     UFUNCTION(BlueprintCallable, Category = "InvoSDK|Store", meta = (AutoCreateRefTerm = "OnDone"))
     void OpenCheckout(const FString& UsdAmount, const FInvoResultDelegate& OnDone);
 
-    /** Spends the active player's balance on an item. Prices are decimal strings; TotalPrice must
-     *  equal UnitPrice x Quantity. ClientRequestId comes from NewClientRequestId and is the
-     *  idempotency key: reuse it when retrying the same purchase. */
+    /**
+     * Sells an item for the active player's balance, and never charges twice for one sale. The sale is
+     * saved on the device before it is sent. When the answer is lost, the next BuyItem for this item goes
+     * on with the SAME sale: same ID, quantity and price, also after a restart. So ask GetOpenSale first and
+     * show its quantity and price; other values answer ShowAgain and send nothing. Call it only when the player taps Buy, never by yourself: if the first try never arrived, the next one is the first charge.
+     * Give the item from your server, on INVO's item.purchased webhook, once per order_id.
+     */
+    UFUNCTION(BlueprintCallable, Category = "InvoSDK|Store", meta = (AutoCreateRefTerm = "OnDone"))
+    void BuyItem(const FString& ItemId, const FString& ItemName, int32 Quantity, const FString& UnitPrice, const FInvoSaleDelegate& OnDone);
+
+    /** True when a sale of this item is saved without a known end. Show ITS quantity and price, not today's: BuyItem goes on with it. */
+    UFUNCTION(BlueprintCallable, Category = "InvoSDK|Store")
+    bool GetOpenSale(const FString& ItemId, int32& Quantity, FString& UnitPrice) const;
+
+    /** Asks how the open sale of this item ended, and sells nothing. For the start of the game and for the
+     *  item's screen. In production your game server answers: see "Your game server and open sales" in the README. */
+    UFUNCTION(BlueprintCallable, Category = "InvoSDK|Store", meta = (AutoCreateRefTerm = "OnDone"))
+    void CheckOpenSale(const FString& ItemId, const FInvoSaleDelegate& OnDone);
+
+    /**
+     * For a screen of your own: a player who saw no result may buy again. On Sold, call SaleWasNotSeen first, then
+     * show "Purchase Complete" until the player closes it, and call SaleWasSeen there. Until then the sale stays on
+     * the device, marked as sold, also after a restart. The next CheckOpenSale says Sold again. The next BuyItem says
+     * it too, once, and sends nothing. If you call neither, a Sold that was delivered counts as seen.
+     */
+    UFUNCTION(BlueprintCallable, Category = "InvoSDK|Store")
+    void SaleWasNotSeen(const FString& ItemId);
+
+    /** Call this when the player presses Done on "Purchase Complete", never by a timer. The item can then be bought again. */
+    UFUNCTION(BlueprintCallable, Category = "InvoSDK|Store")
+    void SaleWasSeen(const FString& ItemId);
+
+    /** One purchase call, for a game that saves its own sales. Use BuyItem otherwise. Prices are decimal
+     *  strings; TotalPrice must equal UnitPrice x Quantity. ClientRequestId comes from NewClientRequestId:
+     *  save it before the call, and send the same one again until you know how the sale ended. A new ID
+     *  after a lost answer can charge the player twice. */
     UFUNCTION(BlueprintCallable, Category = "InvoSDK|Store", meta = (AutoCreateRefTerm = "OnDone"))
     void PurchaseItem(const FString& ClientRequestId, const FString& ItemId, const FString& ItemName, int32 Quantity,
                       const FString& UnitPrice, const FString& TotalPrice, const FInvoResultDelegate& OnDone);
@@ -240,6 +301,12 @@ public:
     void ConfirmPhoneEnrollmentNative(const FString& DeviceCode, bool bApprove, FInvoResultCallback Done);
     void SettlePhoneApprovalNative(const FString& TransactionId, const FString& Flow, const FString& DeviceCode, FInvoResultCallback Done);
     void PurchaseItemNative(const FString& ClientRequestId, const FString& ItemId, const FString& ItemName, int32 Quantity, const FString& UnitPrice, const FString& TotalPrice, FInvoResultCallback Done);
+    void BuyItemNative(const FString& ItemId, const FString& ItemName, int32 Quantity, const FString& UnitPrice, FInvoSaleCallback Done);
+    void CheckOpenSaleNative(const FString& ItemId, FInvoSaleCallback Done);
+    /** For a Buy screen: the sale it shows. Buys the saved sale of the item, or this one when none is saved. */
+    void BuySaleNative(const FInvoOpenSale& Shown, const FString& ItemName, FInvoSaleCallback Done);
+    /** A sale of the active player in the current app and environment, with a new ID. Not saved, not sent. */
+    FInvoOpenSale NewSale(const FString& ItemId, int32 Quantity, const FString& UnitPrice) const;
     void InitiateSendNative(const FString& ClientRequestId, const FString& ReceiverPhone, const FString& ReceivingGameId, const FString& Amount, FInvoResultCallback Done);
     void InitiateTransferNative(const FString& ClientRequestId, const FString& TargetGameId, const FString& Amount, FInvoResultCallback Done);
     void ClaimCurrencyNative(const FString& ClaimCode, FInvoResultCallback Done);
@@ -274,6 +341,22 @@ private:
 
     TSharedPtr<FInvoHttp> Http;
     TSharedPtr<FInvoHttp> GameServerHttp;
+
+    /** IDs of the sales on their way, so one is never sent twice at the same time. */
+    TSet<FString> SalesOnTheWay;
+    /** Item ID -> the sale that Sold was said about last. It has its own player, who may have changed since. */
+    TMap<FString, TSharedPtr<FInvoOpenSale>> LastSold;
+    /** IDs of the sales that SaleWasNotSeen was called for. */
+    TSet<FString> KeptSold;
+
+    /** The purchase call itself, sent once. */
+    void SendPurchase(const FString& ClientRequestId, const FString& ItemId, const FString& ItemName, int32 Quantity, const FString& UnitPrice, const FString& TotalPrice, FInvoResultCallback Done);
+    /** Commerce calls go to INVO itself (sandbox, offline mock) and not to the game server. */
+    bool GoesStraightToInvo() const;
+    void AskAboutSale(const FInvoOpenSale& Sale, FInvoSaleCallback Done);
+    void RepairSale(const FInvoOpenSale& Sale, FInvoSaleCallback Done);
+    void TellSold(const FInvoOpenSale& Sale, const FInvoResult& Result, const FInvoSaleCallback& Done);
+    void FinishSale(const FInvoOpenSale& Sale, EInvoAnswer Answer, const FInvoResult& Result, const FInvoSaleCallback& Done);
 
     TMap<FString, FString> PlayerAuth() const;
 

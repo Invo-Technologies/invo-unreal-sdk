@@ -122,7 +122,9 @@ public:
     UFUNCTION(BlueprintPure, Category = "InvoSDK|Errors")
     static bool IsNonSteamValueIntoSteamBlocked(const FInvoError& Error) { return Error.Code == TEXT("NON_STEAM_VALUE_INTO_STEAM_BLOCKED"); }
 
-    /** An idempotency-keyed duplicate (409). */
+    /** 409: INVO already has a finished call with this ClientRequestId. For a purchase that is not the same as
+     *  bought: GetErrorBodyString(Error, "original_status") says completed, refunded, cancelled or failed.
+     *  False while the first call is still running (IDEMPOTENCY_IN_PROGRESS). BuyItem reads all this for you. */
     UFUNCTION(BlueprintPure, Category = "InvoSDK|Errors")
     static bool IsDuplicateRequest(const FInvoError& Error);
 

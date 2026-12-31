@@ -8,9 +8,12 @@
 #include "InvoQrCode.h"
 #include "InvoHttp.h"
 #include "InvoMock.h"
+#include "InvoOpenSale.h"
 #include "InvoSubsystem.h"
 #include "InvoTypes.h"
 #include "Dom/JsonObject.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "HAL/FileManager.h"
@@ -195,6 +198,10 @@ bool FInvoErrorTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("passkey scope keeps the sentence"), Scope.Message.StartsWith(TEXT("This passkey was set up in another app")));
     FInvoError Required = FInvoError::FromResponse(409, ParseJson(TEXT("{\"error\":\"passkey_required\",\"error_code\":\"PASSKEY_REQUIRED\",\"message\":\"A passkey is required to approve this send.\"}")), FString(), FString());
     TestTrue(TEXT("passkey required"), UInvoLibrary::IsPasskeyRequired(Required));
+    FInvoError Running = FInvoError::FromResponse(409, ParseJson(TEXT("{\"message\":\"Duplicate request in progress\",\"error_code\":\"IDEMPOTENCY_IN_PROGRESS\"}")), FString(), FString());
+    TestFalse(TEXT("a running purchase is not a finished duplicate"), UInvoLibrary::IsDuplicateRequest(Running));
+    FInvoError SendAgain = FInvoError::FromResponse(409, ParseJson(TEXT("{\"message\":\"Duplicate client_request_id\"}")), FString(), FString());
+    TestTrue(TEXT("a duplicate send has no code"), UInvoLibrary::IsDuplicateRequest(SendAgain));
     TestFalse(TEXT("passkey required is not a duplicate"), UInvoLibrary::IsDuplicateRequest(Required));
     TestEqual(TEXT("passkey required keeps the sentence"), Required.Message, FString(TEXT("A passkey is required to approve this send.")));
     TestTrue(TEXT("enrolment required read"), UInvoLibrary::IsPasskeyEnrolmentRequired(FInvoResult::Success(ParseJson(TEXT("{\"passkey_enrolment_required\":true}")))));
@@ -217,13 +224,15 @@ struct FFakeTransport
     TArray<FInvoRawResponse> Answers;
     TArray<FString> Calls;
     TArray<TMap<FString, FString>> Headers;
+    TArray<TSharedPtr<FJsonObject>> Bodies;
 
     FInvoTransport Make()
     {
-        return [this](const FString& Verb, const FString& Url, const TMap<FString, FString>& InHeaders, const FString&, TFunction<void(const FInvoRawResponse&)> Done)
+        return [this](const FString& Verb, const FString& Url, const TMap<FString, FString>& InHeaders, const FString& InBody, TFunction<void(const FInvoRawResponse&)> Done)
         {
             Calls.Add(Verb + TEXT(" ") + Url);
             Headers.Add(InHeaders);
+            Bodies.Add(ParseJson(InBody));
             FInvoRawResponse Raw;
             if (Answers.Num() > 0)
             {
@@ -313,6 +322,213 @@ bool FInvoHttpTest::RunTest(const FString& Parameters)
     }
 
     Http->SetTransport(nullptr);
+    return true;
+}
+
+static FInvoResult Answer(int32 Status, const TCHAR* Body)
+{
+    const TSharedPtr<FJsonObject> Json = ParseJson(Body);
+    return Status == 200 ? FInvoResult::Success(Json) : FInvoResult::Failure(FInvoError::FromResponse(Status, Json, Body, FString()));
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInvoPurchaseAnswerTest, "InvoSDK.Core.PurchaseAnswer", INVO_TEST_FLAGS)
+bool FInvoPurchaseAnswerTest::RunTest(const FString& Parameters)
+{
+    struct FCase
+    {
+        int32 Status;
+        const TCHAR* Body;
+        EInvoAnswer First; // no earlier try is unsure
+        EInvoAnswer Later; // an earlier try is unsure
+    };
+    const FCase Cases[] = {
+        { 200, TEXT("{\"order_id\":\"o1\"}"), EInvoAnswer::Sold, EInvoAnswer::Sold },
+        { 200, TEXT("{}"), EInvoAnswer::Unclear, EInvoAnswer::Unclear },
+        { 409, TEXT("{\"error_code\":\"DUPLICATE_REQUEST\",\"original_status\":\"completed\"}"), EInvoAnswer::Sold, EInvoAnswer::Sold },
+        { 409, TEXT("{\"error_code\":\"DUPLICATE_REQUEST\",\"original_status\":\"refunded\"}"), EInvoAnswer::Over, EInvoAnswer::Over },
+        { 409, TEXT("{\"error_code\":\"DUPLICATE_REQUEST\",\"original_status\":\"cancelled\"}"), EInvoAnswer::Over, EInvoAnswer::Over },
+        { 409, TEXT("{\"error_code\":\"DUPLICATE_REQUEST\",\"original_status\":\"failed\"}"), EInvoAnswer::Over, EInvoAnswer::Over },
+        { 409, TEXT("{\"error_code\":\"DUPLICATE_REQUEST\",\"original_status\":\"new_word\"}"), EInvoAnswer::Unclear, EInvoAnswer::Unclear },
+        { 409, TEXT("{\"error_code\":\"DUPLICATE_REQUEST\"}"), EInvoAnswer::AskServer, EInvoAnswer::AskServer },
+        { 409, TEXT("{\"error_code\":\"IDEMPOTENCY_IN_PROGRESS\",\"message\":\"Duplicate request in progress\"}"), EInvoAnswer::Unclear, EInvoAnswer::Unclear },
+        { 409, TEXT("{\"error_code\":\"PHONE_SHARE_APPROVAL_REQUIRED\"}"), EInvoAnswer::NotNow, EInvoAnswer::Unclear },
+        { 400, TEXT("{\"message\":\"Insufficient balance\",\"required_amount\":\"50.00\"}"), EInvoAnswer::NotEnoughCoins, EInvoAnswer::NotEnoughCoins },
+        { 400, TEXT("{\"message\":\"Player has no balance in this app\"}"), EInvoAnswer::ClearNo, EInvoAnswer::Unclear },
+        { 400, TEXT("{\"error_code\":\"PRICE_CHANGED\"}"), EInvoAnswer::ClearNo, EInvoAnswer::Unclear },
+        { 400, TEXT("{\"error_code\":\"SALE_OPEN\"}"), EInvoAnswer::SaleOpen, EInvoAnswer::SaleOpen },
+        { 401, TEXT("{\"message\":\"no\"}"), EInvoAnswer::NotNow, EInvoAnswer::Unclear },
+        { 403, TEXT("{\"message\":\"no\"}"), EInvoAnswer::NotNow, EInvoAnswer::Unclear },
+        { 429, TEXT("{\"error\":\"insufficient_balance_blocked\"}"), EInvoAnswer::NotNow, EInvoAnswer::Unclear },
+        { 404, TEXT("<html></html>"), EInvoAnswer::Unclear, EInvoAnswer::Unclear },
+        { 408, TEXT("{\"message\":\"late\"}"), EInvoAnswer::Unclear, EInvoAnswer::Unclear },
+        { 503, TEXT("{\"message\":\"down\"}"), EInvoAnswer::Unclear, EInvoAnswer::Unclear },
+        { 0, TEXT(""), EInvoAnswer::Unclear, EInvoAnswer::Unclear },
+    };
+    for (const FCase& Case : Cases)
+    {
+        const FString Name = FString::Printf(TEXT("%d %s"), Case.Status, Case.Body);
+        const FInvoResult Result = Answer(Case.Status, Case.Body);
+        TestTrue(TEXT("first try: ") + Name, InvoReadPurchaseAnswer(Result, false) == Case.First);
+        TestTrue(TEXT("later try: ") + Name, InvoReadPurchaseAnswer(Result, true) == Case.Later);
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInvoBuyItemTest, "InvoSDK.Core.BuyItem", INVO_TEST_FLAGS)
+bool FInvoBuyItemTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* Game = NewObject<UGameInstance>(GEngine);
+    Game->Init();
+    UInvoSubsystem* Invo = Game->GetSubsystem<UInvoSubsystem>();
+    if (!TestTrue(TEXT("subsystem"), Invo != nullptr))
+    {
+        return false;
+    }
+    FFakeTransport Fake;
+    Invo->SetTransportForTesting(Fake.Make());
+    Invo->SetActivePlayer(TEXT("Open-Sale-Test@example.com"), FString(), FString());
+    const FString Sword = TEXT("open_sale_test_sword"), Potion = TEXT("open_sale_test_potion");
+    for (const FString& Item : { Sword, Potion })
+    {
+        IFileManager::Get().Delete(*Invo->NewSale(Item, 1, TEXT("5")).File());
+    }
+
+    EInvoSaleResult Got = EInvoSaleResult::NoOpenSale;
+    auto Buy = [&](const FString& Item, const TCHAR* Price, int32 Quantity = 1)
+    {
+        Invo->BuyItemNative(Item, TEXT("Thing"), Quantity, Price, [&Got](EInvoSaleResult Sale, const FInvoResult&) { Got = Sale; });
+        return Got;
+    };
+    auto Check = [&](const FString& Item)
+    {
+        Invo->CheckOpenSaleNative(Item, [&Got](EInvoSaleResult Sale, const FInvoResult&) { Got = Sale; });
+        return Got;
+    };
+    auto Next = [&Fake](int32 Status, const TCHAR* Body) { Fake.Answers.Add(FFakeTransport::Status(Status, Body)); };
+    auto LastId = [&Fake] { return Fake.Bodies.Num() > 0 && Fake.Bodies.Last().IsValid() ? Fake.Bodies.Last()->GetStringField(TEXT("client_request_id")) : FString(); };
+    int32 Quantity = 0;
+    FString Price;
+
+    // The answer is lost: the sale stays, with its ID, quantity and price.
+    TestTrue(TEXT("lost"), Buy(Sword, TEXT("5"), 2) == EInvoSaleResult::Checking);
+    const FString First = LastId();
+    TestEqual(TEXT("sent once, not retried"), Fake.Calls.Num(), 1);
+    TestTrue(TEXT("still open"), Invo->GetOpenSale(Sword, Quantity, Price));
+    TestEqual(TEXT("its quantity"), Quantity, 2);
+    TestEqual(TEXT("its price"), Price, FString(TEXT("5")));
+    // Another price was on the screen: nothing is sent.
+    TestTrue(TEXT("show it again"), Buy(Sword, TEXT("6"), 2) == EInvoSaleResult::ShowAgain);
+    TestEqual(TEXT("nothing sent"), Fake.Calls.Num(), 1);
+    // Another item has its own ID.
+    TestTrue(TEXT("potion lost"), Buy(Potion, TEXT("1")) == EInvoSaleResult::Checking);
+    TestFalse(TEXT("own ID"), LastId().Equals(First));
+    // A new start of the game, and a clear refusal of the second try, which proves nothing about the first.
+    Game->Shutdown();
+    Game = NewObject<UGameInstance>(GEngine);
+    Game->Init();
+    Invo = Game->GetSubsystem<UInvoSubsystem>();
+    Invo->SetTransportForTesting(Fake.Make());
+    Invo->SetActivePlayer(TEXT(" open-sale-test@EXAMPLE.com"), FString(), FString());
+    Next(400, TEXT("{\"error_code\":\"PRICE_CHANGED\"}"));
+    TestTrue(TEXT("refusal of a later try"), Buy(Sword, TEXT("5.00"), 2) == EInvoSaleResult::Checking);
+    TestTrue(TEXT("same ID after a restart"), LastId().Equals(First));
+    // Asking: too early, then late enough.
+    Next(404, TEXT("{\"message\":\"Order not found\"}"));
+    TestTrue(TEXT("too early for never sold"), Check(Sword) == EInvoSaleResult::Checking);
+    FInvoOpenSale Sale = Invo->NewSale(Sword, 1, FString());
+    TestTrue(TEXT("saved"), Sale.Load() == FInvoOpenSale::EFound::Open && Sale.Id.Equals(First));
+    Sale.LastSent -= 15 * 60;
+    TestTrue(TEXT("save"), Sale.Save());
+    Next(404, TEXT("{\"message\":\"mock route not found\"}"));
+    TestTrue(TEXT("another 404 proves nothing"), Check(Sword) == EInvoSaleResult::Checking);
+    Next(404, TEXT("{\"message\":\"Order not found\"}"));
+    TestTrue(TEXT("never sold"), Check(Sword) == EInvoSaleResult::NeverSold);
+    TestFalse(TEXT("closed"), Invo->GetOpenSale(Sword, Quantity, Price));
+    // The other sale is still open, and INVO says how it ended.
+    Next(200, TEXT("{\"order\":{\"status\":\"refunded\"}}"));
+    TestTrue(TEXT("refunded"), Check(Potion) == EInvoSaleResult::Over);
+    // A new sale gets a new ID, and a sold one is closed.
+    Next(200, TEXT("{\"order_id\":\"o1\",\"transaction_id\":\"t1\"}"));
+    TestTrue(TEXT("sold"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Sold);
+    TestFalse(TEXT("new ID"), LastId().Equals(First));
+    TestFalse(TEXT("closed after sold"), Invo->GetOpenSale(Sword, Quantity, Price));
+    // A slow "never sold" arrives after another try, whose answer got lost: it says nothing about that try.
+    TestTrue(TEXT("lost before the race"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Checking);
+    const FString Raced = LastId();
+    Sale = Invo->NewSale(Sword, 1, FString());
+    Sale.Load();
+    Sale.LastSent -= 60 * 60;
+    Sale.Save();
+    TFunction<void(const FInvoRawResponse&)> Late;
+    Invo->SetTransportForTesting([&Late](const FString&, const FString&, const TMap<FString, FString>&, const FString&, TFunction<void(const FInvoRawResponse&)> Done) { Late = Done; });
+    Check(Sword);
+    Invo->SetTransportForTesting(Fake.Make());
+    TestTrue(TEXT("second try lost"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Checking);
+    // As if the device clock said that this try is old too: only the count can tell.
+    TestTrue(TEXT("still saved"), Sale.Load() == FInvoOpenSale::EFound::Open);
+    Sale.LastSent -= 60 * 60;
+    Sale.Save();
+    Late(FFakeTransport::Status(404, TEXT("{\"message\":\"Order not found\"}")));
+    TestTrue(TEXT("the old answer is ignored"), Invo->GetOpenSale(Sword, Quantity, Price));
+    Next(200, TEXT("{\"order_id\":\"o2\",\"transaction_id\":\"t2\"}"));
+    TestTrue(TEXT("sold after the race"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Sold);
+    TestTrue(TEXT("same ID after the race"), LastId().Equals(Raced));
+    // Starting a send or a transfer is sent once too.
+    Invo->SetActivePlayer(TEXT("open-sale-test@example.com"), TEXT("+15555550100"), FString());
+    int32 Before = Fake.Calls.Num();
+    Next(503, TEXT("{}"));
+    Invo->InitiateSendNative(TEXT("send-1"), TEXT("+15555550112"), TEXT("1"), TEXT("5"), [](const FInvoResult&) {});
+    TestEqual(TEXT("send once"), Fake.Calls.Num(), Before + 1);
+    Before = Fake.Calls.Num();
+    Next(503, TEXT("{}"));
+    Invo->InitiateTransferNative(TEXT("transfer-1"), TEXT("1"), TEXT("5"), [](const FInvoResult&) {});
+    TestEqual(TEXT("transfer once"), Fake.Calls.Num(), Before + 1);
+    // The game server gives back another sale that is sold already: the game learns it, and sells nothing new.
+    const TCHAR* Other = TEXT("{\"error_code\":\"SALE_OPEN\",\"sale\":{\"client_request_id\":\"other-1\",\"item_id\":\"open_sale_test_sword\",\"item_quantity\":1,\"unit_price\":\"6\"}}");
+    Next(400, Other);
+    TestTrue(TEXT("taken over"), Buy(Sword, TEXT("6")) == EInvoSaleResult::ShowAgain);
+    Next(200, TEXT("{\"order\":{\"status\":\"completed\"}}"));
+    TestTrue(TEXT("learned by asking"), Check(Sword) == EInvoSaleResult::Sold);
+    Next(400, Other);
+    TestTrue(TEXT("taken over again"), Buy(Sword, TEXT("6")) == EInvoSaleResult::ShowAgain);
+    Next(409, TEXT("{\"error_code\":\"DUPLICATE_REQUEST\",\"original_status\":\"completed\"}"));
+    TestTrue(TEXT("learned by the next tap"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Sold);
+    TestEqual(TEXT("with its ID"), LastId(), FString(TEXT("other-1")));
+    // Sold while the item's screen was closed: said once more, and nothing is sent.
+    Invo->SaleWasNotSeen(Sword);
+    const int32 Quiet = Fake.Calls.Num();
+    TestFalse(TEXT("not an open sale"), Invo->GetOpenSale(Sword, Quantity, Price));
+    TestTrue(TEXT("told at the next tap"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Sold);
+    TestEqual(TEXT("without a purchase"), Fake.Calls.Num(), Quiet);
+    Invo->SaleWasNotSeen(Sword);
+    TestTrue(TEXT("a tap is told once"), Check(Sword) == EInvoSaleResult::NoOpenSale);
+    // Nothing on the On Done pin: each call is still a purchase of its own.
+    Next(200, TEXT("{\"order_id\":\"o3\",\"transaction_id\":\"t3\"}"));
+    Invo->BuyItem(Sword, TEXT("Thing"), 1, TEXT("6"), FInvoSaleDelegate());
+    const FString NoPin = LastId();
+    Next(200, TEXT("{\"order_id\":\"o4\",\"transaction_id\":\"t4\"}"));
+    Invo->BuyItem(Sword, TEXT("Thing"), 1, TEXT("6"), FInvoSaleDelegate());
+    TestEqual(TEXT("two purchases"), Fake.Calls.Num(), Quiet + 2);
+    TestFalse(TEXT("two IDs"), LastId().Equals(NoPin));
+    // The answer about one sale never changes another one that took its place.
+    TestTrue(TEXT("lost once more"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Checking);
+    Sale = Invo->NewSale(Sword, 1, FString());
+    Sale.Load();
+    FInvoOpenSale Old = Sale;
+    Old.Id = TEXT("another-sale");
+    Old.Remove();
+    TestFalse(TEXT("another sale is not saved"), Old.IsStillSaved());
+    TestTrue(TEXT("this one still is"), Sale.IsStillSaved());
+    Sale.Remove();
+    TestFalse(TEXT("removed"), Invo->GetOpenSale(Sword, Quantity, Price));
+    // A file that can't be read is not the same as no open sale. In the sandbox it is moved aside.
+    const FString File = Invo->NewSale(Sword, 1, FString()).File();
+    FFileHelper::SaveStringToFile(TEXT("{\"id\":"), *File);
+    const int32 Calls = Fake.Calls.Num();
+    TestTrue(TEXT("unreadable"), Buy(Sword, TEXT("6")) == EInvoSaleResult::ShowAgain);
+    TestEqual(TEXT("nothing sent for it"), Fake.Calls.Num(), Calls);
+    IFileManager::Get().Delete(*(File + TEXT(".unreadable")));
+    Game->Shutdown();
     return true;
 }
 
