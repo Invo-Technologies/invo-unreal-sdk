@@ -10,6 +10,7 @@
 
 class FActiveTimerHandle;
 class FJsonObject;
+struct FInvoOpenSale;
 class SBorder;
 class SButton;
 class SEditableTextBox;
@@ -111,7 +112,8 @@ private:
     void BuyPack(const TSharedPtr<FJsonObject>& Item);
     /** Counts the confirm screens, so a late answer never changes a newer one. */
     int32 ConfirmRun = 0;
-    static bool IsConfirmShown(const TSharedPtr<SInvoStorePage>& Page, int32 Run);
+    /** Puts "Purchase Complete" with one button, Done, in the confirm screen. */
+    void ShowSold(const FString& ItemId, const FString& ItemName, const FString& Text);
     void Purchase(int32 Index, const FString& ItemName, const FInvoOpenSale& Sale, TSharedRef<SButton> Buy, TSharedRef<STextBlock> BuyLabel, TSharedRef<STextBlock> Warn);
 };
 

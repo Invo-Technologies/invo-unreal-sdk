@@ -228,11 +228,17 @@ public:
     UFUNCTION(BlueprintCallable, Category = "InvoSDK|Store", meta = (AutoCreateRefTerm = "OnDone"))
     void CheckOpenSale(const FString& ItemId, const FInvoSaleDelegate& OnDone);
 
-    /** Call this when Sold arrives while the item's screen is closed, so the player did not see it. The next
-     *  CheckOpenSale or BuyItem of this item then answers Sold once and sends nothing. Otherwise the player, who
-     *  thinks the purchase failed, could buy it again. Kept until the game closes. */
+    /**
+     * For a screen of your own: a player who saw no result may buy again. On Sold, call SaleWasNotSeen first, then
+     * show "Purchase Complete" until the player closes it, and call SaleWasSeen there. Until then the sale stays on
+     * the device, marked as sold, also after a restart. The next CheckOpenSale says Sold again. The next BuyItem says
+     * it too, once, and sends nothing. If you call neither, a Sold that was delivered counts as seen.
+     */
     UFUNCTION(BlueprintCallable, Category = "InvoSDK|Store")
     void SaleWasNotSeen(const FString& ItemId);
+
+    UFUNCTION(BlueprintCallable, Category = "InvoSDK|Store")
+    void SaleWasSeen(const FString& ItemId);
 
     /** One purchase call, for a game that saves its own sales. Use BuyItem otherwise. Prices are decimal
      *  strings; TotalPrice must equal UnitPrice x Quantity. ClientRequestId comes from NewClientRequestId:
@@ -298,8 +304,6 @@ public:
     void CheckOpenSaleNative(const FString& ItemId, FInvoSaleCallback Done);
     /** For a Buy screen: the sale it shows. Buys the saved sale of the item, or this one when none is saved. */
     void BuySaleNative(const FInvoOpenSale& Shown, const FString& ItemName, FInvoSaleCallback Done);
-    /** SaleWasNotSeen for the sale a screen had, also when the player has changed since. */
-    void SaleWasNotSeenNative(const FInvoOpenSale& Sale);
     /** A sale of the active player in the current app and environment, with a new ID. Not saved, not sent. */
     FInvoOpenSale NewSale(const FString& ItemId, int32 Quantity, const FString& UnitPrice) const;
     void InitiateSendNative(const FString& ClientRequestId, const FString& ReceiverPhone, const FString& ReceivingGameId, const FString& Amount, FInvoResultCallback Done);
@@ -339,8 +343,10 @@ private:
 
     /** IDs of the sales on their way, so one is never sent twice at the same time. */
     TSet<FString> SalesOnTheWay;
-    /** Files of sales that ended as sold while nobody was looking. */
-    TSet<FString> SoldUnseen;
+    /** Item ID -> the sale that Sold was said about last. It has its own player, who may have changed since. */
+    TMap<FString, TSharedPtr<FInvoOpenSale>> LastSold;
+    /** IDs of the sales that SaleWasNotSeen was called for. */
+    TSet<FString> KeptSold;
 
     /** The purchase call itself, sent once. */
     void SendPurchase(const FString& ClientRequestId, const FString& ItemId, const FString& ItemName, int32 Quantity, const FString& UnitPrice, const FString& TotalPrice, FInvoResultCallback Done);
@@ -348,6 +354,7 @@ private:
     bool GoesStraightToInvo() const;
     void AskAboutSale(const FInvoOpenSale& Sale, FInvoSaleCallback Done);
     void RepairSale(const FInvoOpenSale& Sale, FInvoSaleCallback Done);
+    void TellSold(const FInvoOpenSale& Sale, const FInvoResult& Result, const FInvoSaleCallback& Done);
     void FinishSale(const FInvoOpenSale& Sale, EInvoAnswer Answer, const FInvoResult& Result, const FInvoSaleCallback& Done);
 
     TMap<FString, FString> PlayerAuth() const;

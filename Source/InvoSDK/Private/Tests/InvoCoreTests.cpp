@@ -497,11 +497,19 @@ bool FInvoBuyItemTest::RunTest(const FString& Parameters)
     // Sold while the item's screen was closed: said once more, and nothing is sent.
     Invo->SaleWasNotSeen(Sword);
     const int32 Quiet = Fake.Calls.Num();
-    TestTrue(TEXT("told when asked"), Check(Sword) == EInvoSaleResult::Sold);
-    TestTrue(TEXT("told once"), Check(Sword) == EInvoSaleResult::NoOpenSale);
-    Invo->SaleWasNotSeen(Sword);
+    TestFalse(TEXT("not an open sale"), Invo->GetOpenSale(Sword, Quantity, Price));
     TestTrue(TEXT("told at the next tap"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Sold);
     TestEqual(TEXT("without a purchase"), Fake.Calls.Num(), Quiet);
+    Invo->SaleWasNotSeen(Sword);
+    TestTrue(TEXT("a tap is told once"), Check(Sword) == EInvoSaleResult::NoOpenSale);
+    // Nothing on the On Done pin: each call is still a purchase of its own.
+    Next(200, TEXT("{\"order_id\":\"o3\",\"transaction_id\":\"t3\"}"));
+    Invo->BuyItem(Sword, TEXT("Thing"), 1, TEXT("6"), FInvoSaleDelegate());
+    const FString NoPin = LastId();
+    Next(200, TEXT("{\"order_id\":\"o4\",\"transaction_id\":\"t4\"}"));
+    Invo->BuyItem(Sword, TEXT("Thing"), 1, TEXT("6"), FInvoSaleDelegate());
+    TestEqual(TEXT("two purchases"), Fake.Calls.Num(), Quiet + 2);
+    TestFalse(TEXT("two IDs"), LastId().Equals(NoPin));
     // The answer about one sale never changes another one that took its place.
     TestTrue(TEXT("lost once more"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Checking);
     Sale = Invo->NewSale(Sword, 1, FString());

@@ -4,7 +4,7 @@
 #include "InvoTypes.h"
 
 /**
- * An item sale without a known end, saved on the device before it is sent. A purchase whose answer
+ * An item sale without a known end, or one that is sold and not seen by the player yet, saved on the device before it is sent. A purchase whose answer
  * is lost may have been charged, so every new try has to be the same sale with the same ID: INVO
  * never charges one ID twice. One small JSON file per app, environment, player and item, in
  * Saved/InvoSDK/OpenSales. No key, no token and no email in it or in its name, only hashes.
@@ -26,15 +26,20 @@ struct FInvoOpenSale
     /** Which sandbox key it was sent with (part of a hash), empty through a game server. */
     FString KeyTag;
 
-    enum class EFound : uint8 { None, Open, Unreadable };
+    /** Sold, and only still here because the player has not seen it. Never an open sale: it is not sent again. */
+    bool bSold = false;
+
+    enum class EFound : uint8 { None, Open, Sold, Unreadable };
 
     static FString Hash(const FString& Text);
     FString File() const;
 
-    /** Needs App, Environment, Player and Item. Fills in the rest only when it answers Open. */
+    /** Needs App, Environment, Player and Item. Fills in the rest only when it answers Open or Sold. */
     EFound Load();
     /** Writes a second file, reads it back, then swaps. False: not saved, so do not send. */
     bool Save() const;
+    /** Marks it as sold on the device, unless another sale is saved there. */
+    bool KeepAsSold() const;
     /** Whether the saved sale is still this one, with no newer try. Ask before changing it because of an answer. */
     bool IsStillSaved() const;
     /** Removes this sale, never another one that took its place, and never a file that can't be read. */

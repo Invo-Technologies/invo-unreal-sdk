@@ -975,25 +975,47 @@ bool UInvoSubsystem::GetOpenSale(const FString& ItemId, int32& Quantity, FString
     return true;
 }
 
-void UInvoSubsystem::SaleWasNotSeen(const FString& ItemId)
+void UInvoSubsystem::TellSold(const FInvoOpenSale& Sale, const FInvoResult& Result, const FInvoSaleCallback& Done)
 {
-    SaleWasNotSeenNative(NewSale(ItemId, 1, FString()));
+    LastSold.Add(Sale.Item, MakeShared<FInvoOpenSale>(Sale));
+    KeptSold.Remove(Sale.Id);
+    Done(EInvoSaleResult::Sold, Result);
+    if (KeptSold.Remove(Sale.Id) == 0)
+    {
+        Sale.Remove(); // nobody said that the player did not see it
+    }
 }
 
-void UInvoSubsystem::SaleWasNotSeenNative(const FInvoOpenSale& Sale)
+void UInvoSubsystem::SaleWasNotSeen(const FString& ItemId)
 {
-    SoldUnseen.Add(Sale.File());
+    const TSharedPtr<FInvoOpenSale> Sale = LastSold.FindRef(ItemId);
+    if (Sale.IsValid() && Sale->Item.Equals(ItemId, ESearchCase::CaseSensitive))
+    {
+        KeptSold.Add(Sale->Id);
+        Sale->KeepAsSold();
+    }
+}
+
+void UInvoSubsystem::SaleWasSeen(const FString& ItemId)
+{
+    const TSharedPtr<FInvoOpenSale> Sale = LastSold.FindRef(ItemId);
+    if (Sale.IsValid() && Sale->Item.Equals(ItemId, ESearchCase::CaseSensitive))
+    {
+        KeptSold.Remove(Sale->Id);
+        Sale->Remove();
+    }
 }
 
 void UInvoSubsystem::BuyItem(const FString& ItemId, const FString& ItemName, int32 Quantity, const FString& UnitPrice, const FInvoSaleDelegate& OnDone)
 {
     TWeakObjectPtr<UInvoSubsystem> WeakThis(this);
-    const FInvoOpenSale Mine = NewSale(ItemId, Quantity, UnitPrice);
-    BuySaleNative(Mine, ItemName, [WeakThis, Mine, OnDone](EInvoSaleResult Sale, const FInvoResult& Result)
+    // An empty pin is not a screen that is gone. Each such call is a purchase of its own.
+    const bool bHadScreen = OnDone.IsBound();
+    BuyItemNative(ItemId, ItemName, Quantity, UnitPrice, [WeakThis, ItemId, OnDone, bHadScreen](EInvoSaleResult Sale, const FInvoResult& Result)
     {
-        if (!OnDone.ExecuteIfBound(Sale, Result) && Sale == EInvoSaleResult::Sold && WeakThis.IsValid())
+        if (!OnDone.ExecuteIfBound(Sale, Result) && bHadScreen && Sale == EInvoSaleResult::Sold && WeakThis.IsValid())
         {
-            WeakThis->SaleWasNotSeenNative(Mine); // the screen that asked is gone
+            WeakThis->SaleWasNotSeen(ItemId); // the screen that asked is gone
         }
     });
 }
@@ -1017,9 +1039,12 @@ void UInvoSubsystem::BuySaleNative(const FInvoOpenSale& Shown, const FString& It
     }
     FInvoOpenSale Sale = Shown;
     const FInvoOpenSale::EFound Found = Sale.Load();
-    if (Found == FInvoOpenSale::EFound::None && SoldUnseen.Remove(Shown.File()) > 0)
+    if (Found == FInvoOpenSale::EFound::Sold)
     {
         // The last purchase of this item is sold, and the player did not see it. This tap is probably for that one.
+        // Said once: the mark goes first, and SaleWasNotSeen can't bring it back, so no item stays closed.
+        Sale.Remove();
+        LastSold.Remove(Sale.Item);
         Done(EInvoSaleResult::Sold, FInvoResult::Success(nullptr));
         return;
     }
@@ -1084,8 +1109,8 @@ void UInvoSubsystem::FinishSale(const FInvoOpenSale& Sale, EInvoAnswer Answer, c
     switch (Answer)
     {
     case EInvoAnswer::Sold:
-        Sale.Remove();
-        Done(EInvoSaleResult::Sold, Result);
+        Sale.KeepAsSold(); // before anybody is told: the game can stop at any moment
+        TellSold(Sale, Result, Done);
         return;
     case EInvoAnswer::Over:
         Sale.Remove();
@@ -1127,12 +1152,11 @@ void UInvoSubsystem::FinishSale(const FInvoOpenSale& Sale, EInvoAnswer Answer, c
 void UInvoSubsystem::CheckOpenSale(const FString& ItemId, const FInvoSaleDelegate& OnDone)
 {
     TWeakObjectPtr<UInvoSubsystem> WeakThis(this);
-    const FInvoOpenSale Mine = NewSale(ItemId, 1, FString());
-    CheckOpenSaleNative(ItemId, [WeakThis, Mine, OnDone](EInvoSaleResult Sale, const FInvoResult& Result)
+    CheckOpenSaleNative(ItemId, [WeakThis, ItemId, OnDone](EInvoSaleResult Sale, const FInvoResult& Result)
     {
         if (!OnDone.ExecuteIfBound(Sale, Result) && Sale == EInvoSaleResult::Sold && WeakThis.IsValid())
         {
-            WeakThis->SaleWasNotSeenNative(Mine);
+            WeakThis->SaleWasNotSeen(ItemId);
         }
     });
 }
@@ -1145,13 +1169,9 @@ void UInvoSubsystem::CheckOpenSaleNative(const FString& ItemId, FInvoSaleCallbac
     {
         RepairSale(Sale, MoveTemp(Done));
     }
-    else if (Found == FInvoOpenSale::EFound::Open && Sale.bUnsure)
+    else if (Found == FInvoOpenSale::EFound::Sold || (Found == FInvoOpenSale::EFound::Open && Sale.bUnsure))
     {
         AskAboutSale(Sale, MoveTemp(Done));
-    }
-    else if (Found == FInvoOpenSale::EFound::None && SoldUnseen.Remove(Sale.File()) > 0)
-    {
-        Done(EInvoSaleResult::Sold, FInvoResult::Success(nullptr));
     }
     else
     {
@@ -1202,6 +1222,12 @@ void UInvoSubsystem::AskAboutSale(const FInvoOpenSale& Sale, FInvoSaleCallback D
         else if (Result.Error.Code == TEXT("SALE_OPEN"))
         {
             Answer = EInvoAnswer::SaleOpen; // the server refused this ID before, and that answer got lost
+        }
+        if (Sale.bSold && Answer != EInvoAnswer::Over)
+        {
+            // Known to be sold, and the player has not seen it. Only a refund changes that.
+            WeakThis->TellSold(Sale, FInvoResult::Success(nullptr), Done);
+            return;
         }
         if (bNeverSold)
         {

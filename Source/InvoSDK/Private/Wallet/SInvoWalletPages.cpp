@@ -84,16 +84,6 @@ namespace
         }
         return Out;
     }
-
-    /** A one-shot delay on a widget (the timer dies with it). */
-    void After(const TSharedRef<SWidget>& Widget, float Seconds, TFunction<void()> Then)
-    {
-        Widget->RegisterActiveTimer(Seconds, FWidgetActiveTimerDelegate::CreateLambda([Then = MoveTemp(Then)](double, float)
-        {
-            Then();
-            return EActiveTimerReturnType::Stop;
-        }));
-    }
 }
 
 // =================================================================== approval
@@ -724,9 +714,26 @@ void SInvoStorePage::BuildItems()
     ItemsPage->AddSlot().AutoHeight().Padding(0, FInvoWalletStyle::Unit, 0, 0) [ Grid ];
 }
 
-bool SInvoStorePage::IsConfirmShown(const TSharedPtr<SInvoStorePage>& Page, int32 Run)
+void SInvoStorePage::ShowSold(const FString& ItemId, const FString& ItemName, const FString& Text)
 {
-    return Page.IsValid() && Page->ConfirmRun == Run && Page->Confirm->GetVisibility() == EVisibility::Visible;
+    // Stays until the player presses Done, and only Done counts as seen. However else this screen goes away, the
+    // sale stays saved as sold, and the next opening of the item shows this again.
+    Confirm->SetContent(
+        SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, FInvoWalletStyle::Unit) [ Heading(TEXT("Purchase Complete")) ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ Row(TEXT("Item"), ItemName) ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0) [ Caption(Text, true) ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, FInvoWalletStyle::Unit, 0, 0)
+        [
+            Primary(TEXT("Done"), [this, ItemId]
+            {
+                if (UInvoSubsystem* Invo = Ctx->Invo.Get())
+                {
+                    Invo->SaleWasSeen(ItemId);
+                }
+                Confirm->SetVisibility(EVisibility::Collapsed);
+            })
+        ]);
 }
 
 void SInvoStorePage::ConfirmItem(int32 Index, const FString& Notice)
@@ -749,7 +756,13 @@ void SInvoStorePage::ConfirmItem(int32 Index, const FString& Notice)
     const FString GameName = Ctx->Wallet.IsValid() ? Ctx->Wallet->GetGameName() : FString();
     // An open sale keeps its ID, quantity and price, however often this screen opens. A new ID could charge twice.
     FInvoOpenSale Sale = Invo->NewSale(Item.ItemId, 1, Item.Price);
-    Sale.Load();
+    FInvoOpenSale Saved = Sale;
+    const FInvoOpenSale::EFound Found = Saved.Load();
+    if (Found == FInvoOpenSale::EFound::Open)
+    {
+        Sale = Saved;
+    }
+    const bool bSoldUnseen = Found == FInvoOpenSale::EFound::Sold;
     const int32 Run = ++ConfirmRun;
     TSharedRef<STextBlock> Warn = Danger();
     TSharedRef<STextBlock> BuyLabel = Label(TEXT("Buy"), 16, S().OnAccent, true);
@@ -781,22 +794,22 @@ void SInvoStorePage::ConfirmItem(int32 Index, const FString& Notice)
             ]
             + SHorizontalBox::Slot().FillWidth(1) [ Buy ]
         ]);
-    Warn->SetText(FText::FromString(!Notice.IsEmpty() ? Notice : Sale.bUnsure ? FString(CheckingText) : FString()));
+    Warn->SetText(FText::FromString(!Notice.IsEmpty() ? Notice : Sale.bUnsure || bSoldUnseen ? FString(CheckingText) : FString()));
+    Buy->SetEnabled(!bSoldUnseen); // the last one is said first
     Confirm->SetVisibility(EVisibility::Visible);
 
     // Opening the screen only asks how an open sale ended. It never buys.
     TWeakPtr<SInvoStorePage> Weak = SharedThis(this);
     TWeakObjectPtr<UInvoSubsystem> WeakInvo(Invo);
-    Invo->CheckOpenSaleNative(Item.ItemId, [Weak, WeakInvo, Sale, Run, Index, Buy, BuyLabel, Warn](EInvoSaleResult Result, const FInvoResult&)
+    Invo->CheckOpenSaleNative(Item.ItemId, [Weak, WeakInvo, Item, bSoldUnseen, Run, Index, Buy, Warn](EInvoSaleResult Result, const FInvoResult&)
     {
         TSharedPtr<SInvoStorePage> Self = Weak.Pin();
-        if (Result == EInvoSaleResult::Sold && !IsConfirmShown(Self, Run) && WeakInvo.IsValid())
+        if (Result == EInvoSaleResult::Sold && WeakInvo.IsValid())
         {
-            WeakInvo->SaleWasNotSeenNative(Sale);
-            return;
+            WeakInvo->SaleWasNotSeen(Item.ItemId); // until the player presses Done
         }
         // After a tap on Buy, the answer to that decides.
-        if (!Self.IsValid() || Self->ConfirmRun != Run || !Buy->IsEnabled())
+        if (!Self.IsValid() || Self->ConfirmRun != Run || (!bSoldUnseen && !Buy->IsEnabled()))
         {
             return;
         }
@@ -804,10 +817,8 @@ void SInvoStorePage::ConfirmItem(int32 Index, const FString& Notice)
         {
         case EInvoSaleResult::Sold:
             Self->Ctx->NotifyChanged();
-            // No Buy button now: a quick tap would be a new sale. Opening the screen again brings it back.
-            Buy->SetEnabled(false);
-            BuyLabel->SetText(FText::FromString(TEXT("Purchase Complete")));
-            Warn->SetText(FText::FromString(TEXT("Your last purchase of this item went through. To buy another one, open this item again.")));
+            // No Buy button now: a quick tap would be a new sale. Opening the item again brings it back.
+            Self->ShowSold(Item.ItemId, Item.Name, TEXT("Your last purchase of this item went through. To buy another one, open this item again."));
             return;
         case EInvoSaleResult::Over:
             Self->ConfirmItem(Index, TEXT("Your last purchase of this item was refunded or cancelled."));
@@ -822,6 +833,10 @@ void SInvoStorePage::ConfirmItem(int32 Index, const FString& Notice)
             Warn->SetText(FText::FromString(TEXT("Your purchases can't be read right now. Please try again later.")));
             return;
         default:
+            if (bSoldUnseen)
+            {
+                Self->ConfirmItem(Index); // seen somewhere else since
+            }
             return;
         }
     });
@@ -845,13 +860,12 @@ void SInvoStorePage::Purchase(int32 Index, const FString& ItemName, const FInvoO
     TWeakPtr<SInvoStorePage> Weak = SharedThis(this);
     const int32 Run = ConfirmRun;
     TWeakObjectPtr<UInvoSubsystem> WeakInvo(Invo);
-    Invo->BuySaleNative(Sale, ItemName, [Weak, WeakInvo, Sale, Run, Index, Buy, BuyLabel, Warn](EInvoSaleResult Sold, const FInvoResult& Result)
+    Invo->BuySaleNative(Sale, ItemName, [Weak, WeakInvo, Sale, ItemName, Run, Index, Buy, BuyLabel, Warn](EInvoSaleResult Sold, const FInvoResult& Result)
     {
         TSharedPtr<SInvoStorePage> Self = Weak.Pin();
-        if (Sold == EInvoSaleResult::Sold && !IsConfirmShown(Self, Run) && WeakInvo.IsValid())
+        if (Sold == EInvoSaleResult::Sold && WeakInvo.IsValid())
         {
-            // The player closed the screen before the answer came. The next one says it first.
-            WeakInvo->SaleWasNotSeenNative(Sale);
+            WeakInvo->SaleWasNotSeen(Sale.Item); // until the player presses Done
         }
         if (!Self.IsValid())
         {
@@ -868,15 +882,7 @@ void SInvoStorePage::Purchase(int32 Index, const FString& ItemName, const FInvoO
         switch (Sold)
         {
         case EInvoSaleResult::Sold:
-            BuyLabel->SetText(FText::FromString(TEXT("Purchase Complete")));
-            After(Self.ToSharedRef(), 1.2f, [Weak, Run]
-            {
-                TSharedPtr<SInvoStorePage> Page = Weak.Pin();
-                if (Page.IsValid() && Page->ConfirmRun == Run)
-                {
-                    Page->Confirm->SetVisibility(EVisibility::Collapsed);
-                }
-            });
+            Self->ShowSold(Sale.Item, ItemName, TEXT("Paid from your in-game balance."));
             return;
         // These sales have ended, so the screen starts again with the next one.
         case EInvoSaleResult::NotEnoughCoins:

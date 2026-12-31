@@ -26,13 +26,18 @@ FString FInvoOpenSale::File() const
 FInvoOpenSale::EFound FInvoOpenSale::Load()
 {
     const FString Path = File();
-    if (IFileManager::Get().FileExists(*Path))
+    const bool bWhole = IFileManager::Get().FileExists(*Path);
+    // Only the second file: the game stopped between the two steps of a swap. A half written one was never sent.
+    const FString From = bWhole ? Path : Path + TEXT(".new");
+    if (!IFileManager::Get().FileExists(*From))
     {
-        return Read(Path) ? EFound::Open : EFound::Unreadable;
+        return EFound::None;
     }
-    // The game stopped between the two steps of a swap. A half written file was never sent.
-    const FString New = Path + TEXT(".new");
-    return IFileManager::Get().FileExists(*New) && Read(New) ? EFound::Open : EFound::None;
+    if (!Read(From))
+    {
+        return bWhole ? EFound::Unreadable : EFound::None;
+    }
+    return bSold ? EFound::Sold : EFound::Open;
 }
 
 bool FInvoOpenSale::Save() const
@@ -46,6 +51,7 @@ bool FInvoOpenSale::Save() const
     Json->SetStringField(TEXT("unit_price"), UnitPrice);
     Json->SetNumberField(TEXT("quantity"), Quantity);
     Json->SetBoolField(TEXT("unsure"), bUnsure);
+    Json->SetBoolField(TEXT("sold"), bSold);
     Json->SetNumberField(TEXT("last_sent"), static_cast<double>(LastSent));
     Json->SetNumberField(TEXT("tries"), Tries);
     Json->SetStringField(TEXT("key_tag"), KeyTag);
@@ -62,13 +68,28 @@ bool FInvoOpenSale::Save() const
 bool FInvoOpenSale::IsStillSaved() const
 {
     FInvoOpenSale Now = *this;
-    return Now.Load() == EFound::Open && Now.Id.Equals(Id, ESearchCase::CaseSensitive) && Now.Tries == Tries;
+    const EFound Found = Now.Load();
+    return (Found == EFound::Open || Found == EFound::Sold) && Now.bSold == bSold && Now.Id.Equals(Id, ESearchCase::CaseSensitive) && Now.Tries == Tries;
+}
+
+bool FInvoOpenSale::KeepAsSold() const
+{
+    FInvoOpenSale Now = *this;
+    const EFound Found = Now.Load();
+    if (Found == EFound::Unreadable || (Found != EFound::None && !Now.Id.Equals(Id, ESearchCase::CaseSensitive)))
+    {
+        return false;
+    }
+    Now = *this;
+    Now.bSold = true;
+    return Found == EFound::Sold || Now.Save();
 }
 
 void FInvoOpenSale::Remove() const
 {
     FInvoOpenSale Now = *this;
-    if (Now.Load() != EFound::Open || !Now.Id.Equals(Id, ESearchCase::CaseSensitive))
+    const EFound Found = Now.Load();
+    if ((Found != EFound::Open && Found != EFound::Sold) || !Now.Id.Equals(Id, ESearchCase::CaseSensitive))
     {
         return;
     }
@@ -92,7 +113,7 @@ FString FInvoOpenSale::TotalPrice() const
 bool FInvoOpenSale::IsSavedIn(const FString& Path) const
 {
     FInvoOpenSale Saved = *this;
-    return Saved.Read(Path) && Saved.Id.Equals(Id, ESearchCase::CaseSensitive) && Saved.bUnsure == bUnsure && Saved.LastSent == LastSent && Saved.Tries == Tries;
+    return Saved.Read(Path) && Saved.Id.Equals(Id, ESearchCase::CaseSensitive) && Saved.bUnsure == bUnsure && Saved.bSold == bSold && Saved.LastSent == LastSent && Saved.Tries == Tries;
 }
 
 bool FInvoOpenSale::Read(const FString& Path)
@@ -126,6 +147,8 @@ bool FInvoOpenSale::Read(const FString& Path)
     UnitPrice = SavedPrice;
     Quantity = static_cast<int32>(SavedQuantity);
     bUnsure = bSavedUnsure;
+    bSold = false;
+    Json->TryGetBoolField(TEXT("sold"), bSold);
     LastSent = static_cast<int64>(SavedSent);
     Tries = static_cast<int32>(SavedTries);
     KeyTag = SavedTag;

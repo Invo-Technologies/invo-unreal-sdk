@@ -152,7 +152,7 @@ Invo->BuyItemNative(TEXT("sword_01"), TEXT("Iron Sword"), Quantity, Price, [](EI
 {
     switch (Sale)
     {
-    case EInvoSaleResult::Sold:           /* show it as bought, without a Buy button */ break;
+    case EInvoSaleResult::Sold:           /* call SaleWasNotSeen, show "Purchase Complete" with a Done button: see below */ break;
     case EInvoSaleResult::NotEnoughCoins: /* offer a top-up with OpenCheckout */ break;
     case EInvoSaleResult::Checking:       /* "We're checking your purchase. You won't be charged twice." */ break;
     case EInvoSaleResult::Refused:        /* nothing was sold: Result.Error says why */ break;
@@ -166,8 +166,8 @@ In Blueprint: **Get Open Sale**, **Check Open Sale** and **Buy Item**, with a **
 
 When the answer to a purchase is lost, the player may have been charged. `BuyItem` saves each sale in `Saved/InvoSDK/OpenSales` before it sends it, and goes on with the **same** sale until it knows how it ended, also after a restart. INVO never charges the same sale twice. The files hold no key, no token and no email address. The player and the sandbox key are only in them as a hash.
 
-- When `BuyItem` or `CheckOpenSale` answers `Sold`, take the Buy button away until the player opens the item again. The next tap would be a new sale.
-- When `Sold` arrives while the item's screen is closed, call `SaleWasNotSeen(ItemId)`. The next `CheckOpenSale` or `BuyItem` of that item then answers `Sold` once and sends nothing. Otherwise the player, who saw no result, could buy it again. The wallet does this itself. It is kept until the game closes, so also show the player what they own.
+- When `BuyItem` or `CheckOpenSale` answers `Sold`, call `SaleWasNotSeen(ItemId)` first. Then, if the item's screen is open, show "Purchase Complete" with one button, Done, and no Buy button. On Done call `SaleWasSeen(ItemId)`. Never close the message by a timer. A player who saw no result could buy the item again.
+- Until `SaleWasSeen`, the sale stays on the device, marked as sold, also after a restart. The next `CheckOpenSale` says `Sold` again, or `Over` if it was refunded since. The next `BuyItem` says `Sold` too, once, and sends nothing. If you call neither function, a `Sold` that was delivered counts as seen. The wallet does all this itself. Another device, a deleted file or a changed email does not know the mark, so also show the player what they own.
 - Never call `BuyItem` by yourself, not at the start and not when a screen opens. If the first try never arrived, the next one is the first charge.
 - Give the item from your server, on INVO's `item.purchased` webhook, once per `order_id`. Not from the answer in the game.
 - Sales are filed under the game ID, so set **Sandbox Game ID** and **Production Game ID** before you sell, and don't change them.
@@ -350,7 +350,7 @@ The plugin opens the page with `FPlatformProcess::LaunchURL`: Safari on iOS, the
 | Config | `Setup(Environment, BaseUrlOverride)`, `DefaultBaseUrl`, `IsCommerceReady`, `CommerceProblem`, `GetEnvironment`, `GetGameId` |
 | Player | `SetPlayerToken`, `LoginViaBackend`, `LoginSandbox`, `SetActivePlayer`, `GetBalance`, `GetDestinations("send" or "transfer")`, `GetPendingCollect` |
 | Phone approval | `BeginPhoneApproval`, `PollPhoneApproval`, `ConfirmPhoneEnrollment`, `SettlePhoneApproval`, `IsPastStep`, `NextPollInterval`, `DefaultApprovalChannel` |
-| Store | `GetGameItems`, `OpenCheckout(UsdAmount)`, `BuyItem`, `GetOpenSale`, `CheckOpenSale`, `SaleWasNotSeen`, `PurchaseItem` |
+| Store | `GetGameItems`, `OpenCheckout(UsdAmount)`, `BuyItem`, `GetOpenSale`, `CheckOpenSale`, `SaleWasNotSeen`, `SaleWasSeen`, `PurchaseItem` |
 | Send, transfer, collect | `InitiateSend`, `InitiateTransfer`, `ClaimCurrency`, `ClaimTransfer`, `GetSendStatus`, `GetTransferStatus` |
 | Phone number | `ChangePlayerPhone`, `CreatePhoneChangeRequest`, `GetPhoneChangeRequest` |
 | Events | `OnLoggedIn`, `OnBalanceUpdated`, `OnCheckoutOpened`, `OnRequestFailed` |
@@ -413,7 +413,8 @@ UnrealEditor-Cmd.exe <Project>.uproject -ExecCmds="Automation RunTests InvoSDK;Q
 
 - **Please update if you sell items.** When the answer to a purchase got lost, a player could be charged twice: the wallet made a new `client_request_id` each time its confirm screen opened. The wallet now saves the sale before it sends it and goes on with the same one, also after a restart.
 - **The wallet no longer shows "Purchase Complete" for a purchase that is still running.** `IsDuplicateRequest` was true for `IDEMPOTENCY_IN_PROGRESS`. It is now true only for `DUPLICATE_REQUEST`, and for a duplicate send or transfer, where INVO sends no code.
-- New: `BuyItem`, `GetOpenSale`, `CheckOpenSale` and `SaleWasNotSeen`, in C++ and Blueprint. They do the same for your own shop.
+- **"Purchase Complete" in the wallet now stays until the player presses Done.** It closed by itself before. If the wallet is closed first, the next opening of the item shows it again, so nobody buys twice because they saw no result.
+- New: `BuyItem`, `GetOpenSale`, `CheckOpenSale`, `SaleWasNotSeen` and `SaleWasSeen`, in C++ and Blueprint. They do the same for your own shop.
 - `PurchaseItem`, `InitiateSend` and `InitiateTransfer` now send once. Before, they sent the same call again after a network error or 5xx. A refusal of the second try could hide that a purchase was charged, and a send or transfer that had started lost its `transaction_id`.
 - **What to do:** if your game makes a new `ClientRequestId` for each try, move to `BuyItem`. In production, see "Your game server and open sales".
 
