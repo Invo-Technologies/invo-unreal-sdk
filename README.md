@@ -178,9 +178,11 @@ In production your game server passes the purchase on to INVO. For open sales it
 - Pass INVO's HTTP status and body on unchanged, also for errors.
 - `GET /api/item-purchases/order-details?client_request_id=ID` answers 200 with `{"state":"sold"}`, `"over"`, `"unsure"` or `"not_sold"`. Say `not_sold` only when INVO's own order details answer 404 with the message "Order not found", for the same app and environment, at least 15 minutes after the last try by your server's clock.
 - `GET /api/open-sales` answers 200 with `{"sales":[{"client_request_id","item_id","item_quantity","unit_price"}]}` for the signed-in player. The plugin asks for it when a saved sale can't be read.
-- When you refuse a purchase because the player has another open sale of that item, answer 400 with `error_code` `SALE_OPEN` and that sale in `"sale"`. Never answer 409 yourself: a 409 is INVO's.
+- While the player has an unsure sale of an item, refuse a purchase of that item with another ID: answer 400 with `error_code` `SALE_OPEN` and the unsure sale in `"sale"`. Do this for every item, and find the player by your own player ID, not by the email. The plugin then goes on with that sale. Never answer 409 yourself: a 409 is INVO's.
 
-Without these answers nothing is charged twice, but a lost sale stays open until the player taps Buy again. On a device where the saved sale can't be read, that item then can't be bought.
+A saved sale protects one device, and the plugin knows the player only by email. `SALE_OPEN` covers the rest: a second device, a changed email, a lost file. Without it, a player with an unsure sale can be charged again in these cases. In direct sandbox mode there is no such cover.
+
+Without the other two answers, a lost sale stays open until the player taps Buy again, and an item whose saved sale can't be read can't be bought on that device.
 
 ### When a send or transfer fails
 
