@@ -237,6 +237,7 @@ public:
     UFUNCTION(BlueprintCallable, Category = "InvoSDK|Store")
     void SaleWasNotSeen(const FString& ItemId);
 
+    /** Call this when the player presses Done on "Purchase Complete", never by a timer. The item can then be bought again. */
     UFUNCTION(BlueprintCallable, Category = "InvoSDK|Store")
     void SaleWasSeen(const FString& ItemId);
 
