@@ -159,14 +159,16 @@ EInvoAnswer InvoReadPurchaseAnswer(const FInvoResult& Result, bool bWasUnsure)
     {
         return EInvoAnswer::NotEnoughCoins;
     }
+    // Before the next check: the game server writes every ID down before it sends it to INVO, and says
+    // this only for an ID it never sent. So this sale was not charged, also when an earlier try is unsure.
+    if (E.Code == TEXT("SALE_OPEN"))
+    {
+        return EInvoAnswer::SaleOpen;
+    }
     // An earlier try may have been charged: a refusal of this one says nothing about it.
     if (bWasUnsure)
     {
         return EInvoAnswer::Unclear;
-    }
-    if (E.Code == TEXT("SALE_OPEN"))
-    {
-        return EInvoAnswer::SaleOpen;
     }
     if (E.Status == 401 || E.Status == 403 || E.Status == 429 || UInvoLibrary::IsPhoneShareApprovalRequired(E))
     {

@@ -355,7 +355,7 @@ bool FInvoPurchaseAnswerTest::RunTest(const FString& Parameters)
         { 400, TEXT("{\"message\":\"Insufficient balance\",\"required_amount\":\"50.00\"}"), EInvoAnswer::NotEnoughCoins, EInvoAnswer::NotEnoughCoins },
         { 400, TEXT("{\"message\":\"Player has no balance in this app\"}"), EInvoAnswer::ClearNo, EInvoAnswer::Unclear },
         { 400, TEXT("{\"error_code\":\"PRICE_CHANGED\"}"), EInvoAnswer::ClearNo, EInvoAnswer::Unclear },
-        { 400, TEXT("{\"error_code\":\"SALE_OPEN\"}"), EInvoAnswer::SaleOpen, EInvoAnswer::Unclear },
+        { 400, TEXT("{\"error_code\":\"SALE_OPEN\"}"), EInvoAnswer::SaleOpen, EInvoAnswer::SaleOpen },
         { 401, TEXT("{\"message\":\"no\"}"), EInvoAnswer::NotNow, EInvoAnswer::Unclear },
         { 403, TEXT("{\"message\":\"no\"}"), EInvoAnswer::NotNow, EInvoAnswer::Unclear },
         { 429, TEXT("{\"error\":\"insufficient_balance_blocked\"}"), EInvoAnswer::NotNow, EInvoAnswer::Unclear },
