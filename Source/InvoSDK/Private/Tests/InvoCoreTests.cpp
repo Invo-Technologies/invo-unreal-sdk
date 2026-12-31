@@ -8,9 +8,12 @@
 #include "InvoQrCode.h"
 #include "InvoHttp.h"
 #include "InvoMock.h"
+#include "InvoSDKSettings.h"
 #include "InvoSubsystem.h"
 #include "InvoTypes.h"
 #include "Dom/JsonObject.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "HAL/FileManager.h"
@@ -434,6 +437,207 @@ bool FInvoMockTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("purchase spends the balance"), Bought.Value->GetStringField(TEXT("new_balance")), FString(TEXT("100.00")));
     TestEqual(TEXT("unknown route 404"), Call(TEXT("GET"), TEXT("/api/nope"), FString()).Key, 404);
     FInvoMock::Reset();
+    return true;
+}
+
+/** Holds every request until the test answers it. */
+struct FHeldTransport
+{
+    TArray<FString> Asked; // "path token"
+    TArray<TFunction<void(const FInvoRawResponse&)>> Waiting;
+
+    FInvoTransport Make()
+    {
+        return [this](const FString&, const FString& Url, const TMap<FString, FString>& Headers, const FString&, TFunction<void(const FInvoRawResponse&)> Done)
+        {
+            FString Token = Headers.FindRef(TEXT("Authorization"));
+            Token.RemoveFromStart(TEXT("Bearer "));
+            Asked.Add(Url + TEXT(" ") + Token);
+            Waiting.Add(MoveTemp(Done));
+        };
+    }
+
+    void Answer(int32 Index, int32 Status, const TCHAR* Body)
+    {
+        TFunction<void(const FInvoRawResponse&)> Done = Waiting[Index];
+        Done(FFakeTransport::Status(Status, Body));
+    }
+
+    bool LastAsked(const TCHAR* End) const { return Asked.Num() > 0 && Asked[Asked.Num() - 1].EndsWith(End); }
+};
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInvoPlayerChangeTest, "InvoSDK.Core.PlayerChange", INVO_TEST_FLAGS)
+bool FInvoPlayerChangeTest::RunTest(const FString& Parameters)
+{
+    // Player A plays, and B signs in on the same device while a call of A is on its way.
+    UInvoSDKSettings* Settings = GetMutableDefault<UInvoSDKSettings>();
+    const FString EndpointBefore = Settings->PlayerTokenEndpoint;
+    Settings->PlayerTokenEndpoint = TEXT("https://game.example/token");
+    const TCHAR* Expired = TEXT("{\"error\":\"expired\",\"code\":\"SDK_TOKEN_EXPIRED\"}");
+    const TCHAR* Coins900 = TEXT("{\"balances\":[{\"available_balance\":\"900\"}]}");
+    const TCHAR* Coins5 = TEXT("{\"balances\":[{\"available_balance\":\"5\"}]}");
+    const TCHAR* TokenA = TEXT("{\"token\":\"token-a\"}");
+    const TCHAR* TokenB = TEXT("{\"token\":\"token-b\"}");
+    const FString Changed = TEXT("SDK_PLAYER_CHANGED");
+
+    // The player's email first or their token first: games do both.
+    for (const bool bTokenFirst : { false, true })
+    {
+        UGameInstance* Game = nullptr;
+        UInvoSubsystem* Invo = nullptr;
+        FHeldTransport Net;
+        FInvoResult Got;
+        int32 Answers = 0;
+        int32 Changes = 0;
+        FInvoResultCallback Done = [&Got, &Answers](const FInvoResult& Result) { Got = Result; ++Answers; };
+
+        auto SignIn = [&](const TCHAR* Email, const TCHAR* Phone, const TCHAR* Token)
+        {
+            if (bTokenFirst) { Invo->SetPlayerToken(Token); }
+            Invo->SetActivePlayer(Email, Phone, FString());
+            if (!bTokenFirst) { Invo->SetPlayerToken(Token); }
+        };
+        auto BSignsIn = [&] { SignIn(TEXT("b@example.com"), TEXT("+15555550102"), TEXT("token-b")); };
+        // A new game in which A is signed in through the game's server.
+        auto Start = [&]
+        {
+            if (Game)
+            {
+                Game->Shutdown();
+            }
+            Game = NewObject<UGameInstance>(GEngine);
+            Game->Init();
+            Invo = Game->GetSubsystem<UInvoSubsystem>();
+            Net.Asked.Reset();
+            Net.Waiting.Reset();
+            Invo->Setup(EInvoEnvironment::Sandbox);
+            Invo->SetTransportForTesting(Net.Make());
+            Invo->LoginViaBackendNative(TEXT("{\"session\":\"a\"}"), nullptr);
+            Net.Answer(0, 200, TokenA);
+            Invo->SetActivePlayer(TEXT("a@example.com"), TEXT("+15555550101"), FString());
+            Changes = 0;
+            Invo->OnActivePlayerChangedNative.AddLambda([&Changes] { ++Changes; });
+            Answers = 0;
+            Got = FInvoResult();
+        };
+        auto PhoneNow = [&]
+        {
+            FString Email, Phone, Name;
+            Invo->GetActivePlayer(Email, Phone, Name);
+            return Phone;
+        };
+
+        Start();
+        Invo->SetActivePlayer(TEXT("A@example.com"), TEXT("+15555550101"), TEXT("Ann"));
+        TestEqual(TEXT("the same player is no change"), Changes, 0);
+        Invo->GetBalanceNative(Done);
+        BSignsIn();
+        TestEqual(TEXT("one change is announced once"), Changes, 1);
+        Net.Answer(1, 200, Coins900);
+        TestEqual(TEXT("A's coins are not given to B"), Answers, 0);
+        TestTrue(TEXT("B's are asked for"), Net.LastAsked(TEXT("/api/sdk/balance token-b")));
+        Net.Answer(2, 200, Coins5);
+        TestTrue(TEXT("and given"), Got.bOk && Got.Object()->GetArrayField(TEXT("balances"))[0]->AsObject()->GetStringField(TEXT("available_balance")) == TEXT("5"));
+
+        // A signs in twice more before.
+        Start();
+        SignIn(TEXT("a@example.com"), TEXT("+15555550101"), TEXT("token-a2"));
+        SignIn(TEXT("a@example.com"), TEXT("+15555550101"), TEXT("token-a2"));
+        FInvoResult Early;
+        Invo->OnActivePlayerChangedNative.AddLambda([&] { Invo->GetPendingCollectNative([&Early](const FInvoResult& Result) { Early = Result; }); });
+        const int32 Next = Net.Asked.Num();
+        BSignsIn();
+        Net.Answer(Next, 200, TEXT("{\"pending\":[{\"transfer_id\":\"T1\"}]}"));
+        TestTrue(TEXT("a list asked with A's second token is not given to B"), Early.bOk == Net.Asked[Next].EndsWith(TEXT("token-b")));
+        Invo->GetBalanceNative(Done);
+        TestTrue(TEXT("B's token is taken for B's"), Net.LastAsked(TEXT("/api/sdk/balance token-b")));
+
+        // A new token of the same player while a list is on its way: it is asked for once more.
+        Start();
+        Invo->GetPendingCollectNative(Done);
+        Invo->SetPlayerToken(TEXT("token-a2"));
+        Net.Answer(1, 200, TEXT("{\"pending\":[]}"));
+        TestTrue(TEXT("asked with the new token"), Answers == 0 && Net.LastAsked(TEXT("/transfers/pending token-a2")));
+        Net.Answer(2, 200, TEXT("{\"pending\":[]}"));
+        TestTrue(TEXT("and answered once"), Answers == 1 && Got.bOk);
+
+        Start();
+        Invo->SettlePhoneApprovalNative(TEXT("T1"), TEXT("send"), TEXT("code"), Done);
+        BSignsIn();
+        Net.Answer(1, 401, Expired);
+        TestEqual(TEXT("a refused call of A is not repeated"), Net.Asked.Num(), 2);
+        TestEqual(TEXT("and says why"), Got.Error.Code, Changed);
+
+        Start();
+        Invo->SettlePhoneApprovalNative(TEXT("T1"), TEXT("send"), TEXT("code"), Done);
+        Net.Answer(1, 401, Expired);
+        TestTrue(TEXT("a new token is asked for"), Net.Asked.Num() == 3 && Net.Asked[2].Contains(TEXT("game.example/token")));
+        BSignsIn();
+        TestEqual(TEXT("A's call ends at once"), Got.Error.Code, Changed);
+        Net.Answer(2, 200, TEXT("{\"token\":\"token-a2\"}"));
+        TestTrue(TEXT("nothing is sent for it, and nobody hears twice"), Net.Asked.Num() == 3 && Answers == 1);
+        Invo->GetPendingCollectNative(Done);
+        TestTrue(TEXT("B's token stays"), Net.LastAsked(TEXT("/transfers/pending token-b")));
+        Net.Answer(3, 401, Expired);
+        TestTrue(TEXT("and is not renewed with A's login"), Net.Asked.Num() == 4 && UInvoLibrary::IsTokenExpired(Got.Error));
+
+        Start();
+        Invo->SettlePhoneApprovalNative(TEXT("T1"), TEXT("send"), TEXT("code"), Done);
+        Net.Answer(1, 401, Expired);
+        Net.Answer(2, 200, TEXT("{\"token\":\"token-a2\"}"));
+        TestTrue(TEXT("the same player's call is repeated"), Net.LastAsked(TEXT("/send/T1/approve token-a2")));
+
+        Start();
+        Invo->GetPendingCollectNative(Done);
+        BSignsIn();
+        Net.Answer(1, 200, TEXT("{\"pending\":[{\"transfer_id\":\"T1\"}]}"));
+        TestEqual(TEXT("A's list is not given to B"), Got.Error.Code, Changed);
+
+        Start();
+        Invo->SetActivePlayer(TEXT("b@example.com"), FString(), FString());
+        Invo->GetBalanceNative(Done);
+        TestTrue(TEXT("no balance with A's token"), Net.Asked.Num() == 1 && Got.Error.Code == Changed && !Invo->IsPlayerReady());
+        Invo->SetActivePlayer(TEXT("a@example.com"), FString(), FString());
+        Invo->GetBalanceNative(Done);
+        TestTrue(TEXT("A comes back, and their token is still good"), Net.LastAsked(TEXT("/api/sdk/balance token-a")) && Invo->IsPlayerReady());
+
+        Start();
+        Invo->ChangePlayerPhoneNative(TEXT("+15555550199"), Done);
+        BSignsIn();
+        Net.Answer(1, 200, TEXT("{\"status\":\"updated\"}"));
+        TestEqual(TEXT("A's new number is not B's"), PhoneNow(), FString(TEXT("+15555550102")));
+
+        Start();
+        Invo->OpenCheckoutNative(TEXT("5"), Done);
+        BSignsIn();
+        Net.Answer(1, 200, TEXT("{\"checkout_url\":\"https://example.com/pay\"}"));
+        TestEqual(TEXT("A's payment page is not opened for B"), Got.Error.Code, Changed);
+
+        // Two sign-ins at once: the one started last counts, whichever is answered first.
+        for (const bool bLastIsFaster : { false, true })
+        {
+            Start();
+            FInvoResult First;
+            Invo->LoginViaBackendNative(TEXT("{\"session\":\"a\"}"), [&First](const FInvoResult& Result) { First = Result; });
+            Invo->LoginViaBackendNative(TEXT("{\"session\":\"b\"}"), Done);
+            Net.Answer(bLastIsFaster ? 2 : 1, 200, bLastIsFaster ? TokenB : TokenA);
+            Net.Answer(bLastIsFaster ? 1 : 2, 200, bLastIsFaster ? TokenA : TokenB);
+            Invo->SetActivePlayer(TEXT("b@example.com"), FString(), FString());
+            Invo->GetBalanceNative(nullptr);
+            TestTrue(TEXT("B is signed in"), Got.bOk && Net.LastAsked(TEXT("/api/sdk/balance token-b")));
+            TestEqual(TEXT("a login that is too late fails"), First.bOk, !bLastIsFaster);
+
+            Start();
+            Invo->LoginSandboxNative(TEXT("c@example.com"), TEXT("+15555550103"), FString(), nullptr);
+            Invo->LoginSandboxNative(TEXT("b@example.com"), TEXT("+15555550102"), FString(), Done);
+            Net.Answer(bLastIsFaster ? 2 : 1, 200, bLastIsFaster ? TokenB : TEXT("{\"token\":\"token-c\"}"));
+            Net.Answer(bLastIsFaster ? 1 : 2, 200, bLastIsFaster ? TEXT("{\"token\":\"token-c\"}") : TokenB);
+            Invo->GetBalanceNative(nullptr);
+            TestTrue(TEXT("the same in the sandbox"), Got.bOk && PhoneNow() == TEXT("+15555550102") && Net.LastAsked(TEXT("/api/sdk/balance token-b")));
+        }
+        Game->Shutdown();
+    }
+    Settings->PlayerTokenEndpoint = EndpointBefore;
     return true;
 }
 

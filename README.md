@@ -302,14 +302,16 @@ The plugin opens the page with `FPlatformProcess::LaunchURL`: Safari on iOS, the
 | Area | Calls |
 |---|---|
 | Config | `Setup(Environment, BaseUrlOverride)`, `DefaultBaseUrl`, `IsCommerceReady`, `CommerceProblem`, `GetEnvironment`, `GetGameId` |
-| Player | `SetPlayerToken`, `LoginViaBackend`, `LoginSandbox`, `SetActivePlayer`, `GetBalance`, `GetDestinations("send" or "transfer")`, `GetPendingCollect` |
+| Player | `SetPlayerToken`, `LoginViaBackend`, `LoginSandbox`, `SetActivePlayer`, `IsPlayerReady`, `GetBalance`, `GetDestinations("send" or "transfer")`, `GetPendingCollect` |
 | Phone approval | `BeginPhoneApproval`, `PollPhoneApproval`, `ConfirmPhoneEnrollment`, `SettlePhoneApproval`, `IsPastStep`, `NextPollInterval`, `DefaultApprovalChannel` |
 | Store | `GetGameItems`, `OpenCheckout(UsdAmount)`, `PurchaseItem` |
 | Send, transfer, collect | `InitiateSend`, `InitiateTransfer`, `ClaimCurrency`, `ClaimTransfer`, `GetSendStatus`, `GetTransferStatus` |
 | Phone number | `ChangePlayerPhone`, `CreatePhoneChangeRequest`, `GetPhoneChangeRequest` |
-| Events | `OnLoggedIn`, `OnBalanceUpdated`, `OnCheckoutOpened`, `OnRequestFailed` |
+| Events | `OnLoggedIn`, `OnActivePlayerChanged`, `OnBalanceUpdated`, `OnCheckoutOpened`, `OnRequestFailed` |
 
 A player token that expires mid-session (`SDK_TOKEN_EXPIRED`) is re-minted once through the Player Token Endpoint and the call is resent; concurrent calls share one refresh.
+
+**More than one player on a device:** when the next player signs in, call `SetActivePlayer` and set their token right before or right after it. Clear your own screens on `OnActivePlayerChanged`, also a first tap when your shop asks for two. Calls of the earlier player that still wait can fail with `SDK_PLAYER_CHANGED`: show nothing for it.
 
 ### `FInvoResult` and `FInvoError`
 
@@ -347,7 +349,7 @@ UnrealEditor-Cmd.exe <Project>.uproject -ExecCmds="Automation RunTests InvoSDK;Q
 
 | Suite | Covers |
 |---|---|
-| `InvoSDK.Core.*` | money and phone validation, URL and key rules, error parsing, HTTP retry rules (fake transport, no network), approval helpers, QR encoding |
+| `InvoSDK.Core.*` | money and phone validation, URL and key rules, error parsing, HTTP retry rules (fake transport, no network), approval helpers, QR encoding, two players on one device |
 | `InvoSDK.HostedApproval.*` | the hosted approval helpers, parsers and return-link handling |
 
 ---
@@ -362,6 +364,19 @@ UnrealEditor-Cmd.exe <Project>.uproject -ExecCmds="Automation RunTests InvoSDK;Q
 ---
 
 ## Changelog
+
+### Next release
+
+When a second player signed in on the same device, things of the first could reach the second. Update if more than one player can sign in on a device. Nothing was renamed or removed.
+
+- **The balance of the earlier player was given to the next**, through `GetBalance`, `OnBalanceUpdated` and the wallet. Now the plugin asks again for the new player, and the wallet shows "-" until it knows.
+- `GetBalance`, `GetDestinations` and `GetPendingCollect` fail with `SDK_PLAYER_CHANGED` when the player changed and the new player's own token is not set. If only the email of the same player changes, set the token again too.
+- A call that INVO refused for an ended player token was repeated with the token of the player who had signed in since. It now fails with `SDK_PLAYER_CHANGED`.
+- A phone change of the earlier player gave the next one their number.
+- A slow `LoginViaBackend` or `LoginSandbox`, or a new token for the earlier player, replaced the next player's token. Of two logins under way, the one started last counts. The next player's ended token is never renewed with the earlier player's login.
+- `OpenCheckout` opens no page when another player signed in while it waited.
+- The wallet starts with new pages for the next player. A purchase that is on its way still goes through.
+- New: `OnActivePlayerChanged` and `IsPlayerReady`.
 
 ### 2.1.1
 

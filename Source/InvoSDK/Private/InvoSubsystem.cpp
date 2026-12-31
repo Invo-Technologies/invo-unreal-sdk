@@ -40,6 +40,11 @@ namespace
         return FInvoResult::Failure(Error);
     }
 
+    FInvoResult PlayerChanged()
+    {
+        return Fail(FInvoError::Make(TEXT("Another player signed in while this waited."), TEXT("SDK_PLAYER_CHANGED")));
+    }
+
     /** Device-approval routes answer RFC 8628 errors as a bare `error` token; promote it to Code. */
     FInvoResult WithBareCode(const FInvoResult& Result)
     {
@@ -263,18 +268,88 @@ void UInvoSubsystem::EnableOfflineMock()
 
 void UInvoSubsystem::SetPlayerToken(const FString& Token, const FString& IdentityId)
 {
+    if (bPayloadInDoubt)
+    {
+        ForgetPayload(); // it was the earlier player's
+    }
+    StoreToken(Token, IdentityId, ++LoginsStarted);
+}
+
+void UInvoSubsystem::StoreToken(const FString& Token, const FString& IdentityId, int32 LoginNumber)
+{
     PlayerToken = UInvoLibrary::SanitizeHeaderValue(Token.TrimStartAndEnd());
+    LoginDone = LoginNumber;
+    ++Logins;
+    if (bPlayerCameFirst)
+    {
+        TokenEmail = PlayerEmail;
+    }
+    bTokenCameFirst = !bPlayerCameFirst;
+    bPlayerCameFirst = false;
+    bTokenIsOld = false;
+    bTokenInDoubt = bCalledAgain;
+    bCalledAgain = false;
+    if (bPlayerInDoubt)
+    {
+        // What was asked since the change may be about the earlier player.
+        bPlayerInDoubt = false;
+        ++PlayerChanges;
+        EndRefresh(false);
+        OnActivePlayerChanged.Broadcast();
+        OnActivePlayerChangedNative.Broadcast();
+    }
     if (!PlayerToken.IsEmpty())
     {
         OnLoggedIn.Broadcast(IdentityId);
+        OnLoggedInNative.Broadcast();
     }
 }
 
 void UInvoSubsystem::SetActivePlayer(const FString& Email, const FString& Phone, const FString& DisplayName)
 {
+    const FString Before = PlayerEmail;
     PlayerEmail = Email.TrimStartAndEnd();
     PlayerPhone = Phone.TrimStartAndEnd();
     PlayerName = DisplayName.TrimStartAndEnd();
+    const bool bSamePlayer = PlayerEmail.Equals(Before, ESearchCase::IgnoreCase);
+    if (bSamePlayer && !bTokenCameFirst)
+    {
+        bCalledAgain = true;
+        return; // a new phone number or name, or a sign-in whose token comes next
+    }
+    bPlayerCameFirst = !bTokenCameFirst;
+    bPlayerInDoubt = !bSamePlayer && bTokenCameFirst && bTokenInDoubt;
+    bTokenInDoubt = false;
+    bCalledAgain = bSamePlayer;
+    bTokenCameFirst = false;
+    if (!bPlayerCameFirst)
+    {
+        TokenEmail = PlayerEmail;
+    }
+    if (bSamePlayer)
+    {
+        return;
+    }
+    bTokenIsOld = !bOfflineMock && !PlayerEmail.Equals(TokenEmail, ESearchCase::IgnoreCase);
+    if (!Before.IsEmpty())
+    {
+        ++PlayerChanges;
+        if (bPlayerCameFirst || PayloadLogin != Logins)
+        {
+            ForgetPayload(); // it would log the earlier player in
+        }
+        bPayloadInDoubt = true;
+        EndRefresh(false);
+    }
+    OnActivePlayerChanged.Broadcast();
+    OnActivePlayerChangedNative.Broadcast();
+}
+
+void UInvoSubsystem::ForgetPayload()
+{
+    TokenEndpoint.Empty();
+    TokenPayloadJson.Empty();
+    bPayloadInDoubt = false;
 }
 
 bool UInvoSubsystem::RequireActivePlayer(FInvoResultCallback& Done, bool bNeedPhone)
@@ -318,11 +393,17 @@ void UInvoSubsystem::LoginViaBackendNative(const FString& PayloadJson, FInvoResu
         }
     }
     TWeakObjectPtr<UInvoSubsystem> WeakThis(this);
-    Http->PostUrl(Endpoint, Payload, {}, [WeakThis, Endpoint, PayloadJson, Done](const FInvoResult& Result)
+    const int32 Login = ++LoginsStarted;
+    Http->PostUrl(Endpoint, Payload, {}, [WeakThis, Endpoint, PayloadJson, Login, Done](const FInvoResult& Result)
     {
         if (!Result.bOk || !WeakThis.IsValid())
         {
             Done(Result);
+            return;
+        }
+        if (Login < WeakThis->LoginDone)
+        {
+            Done(PlayerChanged()); // a later sign-in was faster
             return;
         }
         FString Token, IdentityId;
@@ -335,7 +416,9 @@ void UInvoSubsystem::LoginViaBackendNative(const FString& PayloadJson, FInvoResu
         }
         WeakThis->TokenEndpoint = Endpoint;
         WeakThis->TokenPayloadJson = PayloadJson;
-        WeakThis->SetPlayerToken(Token, IdentityId);
+        WeakThis->PayloadLogin = WeakThis->Logins + 1;
+        WeakThis->bPayloadInDoubt = false;
+        WeakThis->StoreToken(Token, IdentityId, Login);
         Done(Result);
     });
 }
@@ -370,11 +453,17 @@ void UInvoSubsystem::LoginSandboxNative(const FString& Email, const FString& Pho
         Body->SetStringField(TEXT("player_phone"), Phone);
     }
     TWeakObjectPtr<UInvoSubsystem> WeakThis(this);
-    CommercePost(TEXT("/api/sdk/player-token"), Body, true, [WeakThis, Email, Phone, DisplayName, Done](const FInvoResult& Result)
+    const int32 Login = ++LoginsStarted;
+    CommercePost(TEXT("/api/sdk/player-token"), Body, true, [WeakThis, Email, Phone, DisplayName, Login, Done](const FInvoResult& Result)
     {
         if (!Result.bOk || !WeakThis.IsValid())
         {
             Done(Result);
+            return;
+        }
+        if (Login < WeakThis->LoginDone)
+        {
+            Done(PlayerChanged()); // a later sign-in was faster
             return;
         }
         FString Token, IdentityId;
@@ -385,8 +474,15 @@ void UInvoSubsystem::LoginSandboxNative(const FString& Email, const FString& Pho
             Done(Fail(FInvoError::Make(TEXT("INVO response was missing the required `token` field."), TEXT("INVALID_RESPONSE"))));
             return;
         }
+        // OnActivePlayerChanged finds the new token, and OnLoggedIn the new player.
+        WeakThis->PlayerToken = UInvoLibrary::SanitizeHeaderValue(Token.TrimStartAndEnd());
+        WeakThis->bTokenCameFirst = true;
+        WeakThis->PayloadLogin = -1;
         WeakThis->SetActivePlayer(Email, Phone, DisplayName);
-        WeakThis->SetPlayerToken(Token, IdentityId);
+        WeakThis->bPlayerCameFirst = true;
+        WeakThis->bPlayerInDoubt = false;
+        WeakThis->bCalledAgain = false;
+        WeakThis->StoreToken(Token, IdentityId, Login);
         Done(Result);
     });
 }
@@ -412,26 +508,35 @@ void UInvoSubsystem::RefreshToken(TFunction<void(bool)> Done)
         FJsonSerializer::Deserialize(Reader, Payload);
     }
     TWeakObjectPtr<UInvoSubsystem> WeakThis(this);
-    Http->PostUrl(TokenEndpoint, Payload, {}, [WeakThis](const FInvoResult& Result)
+    const int32 Run = ++RefreshRun;
+    const int32 Login = Logins;
+    Http->PostUrl(TokenEndpoint, Payload, {}, [WeakThis, Run, Login](const FInvoResult& Result)
     {
-        if (!WeakThis.IsValid())
+        if (!WeakThis.IsValid() || Run != WeakThis->RefreshRun)
         {
-            return;
+            return; // the player changed meanwhile, and nobody waits any more
         }
         FString Token;
-        const bool bOk = Result.bOk && Result.Object()->TryGetStringField(TEXT("token"), Token) && !Token.IsEmpty();
+        // Not when another token was set meanwhile: that can be the next player's.
+        const bool bOk = Result.bOk && Login == WeakThis->Logins && Result.Object()->TryGetStringField(TEXT("token"), Token) && !Token.IsEmpty();
         if (bOk)
         {
             WeakThis->PlayerToken = UInvoLibrary::SanitizeHeaderValue(Token);
         }
-        WeakThis->bRefreshing = false;
-        TArray<TFunction<void(bool)>> Waiters = MoveTemp(WeakThis->RefreshWaiters);
-        WeakThis->RefreshWaiters.Reset();
-        for (TFunction<void(bool)>& Waiter : Waiters)
-        {
-            Waiter(bOk);
-        }
+        WeakThis->EndRefresh(bOk);
     });
+}
+
+void UInvoSubsystem::EndRefresh(bool bOk)
+{
+    ++RefreshRun;
+    bRefreshing = false;
+    TArray<TFunction<void(bool)>> Waiters = MoveTemp(RefreshWaiters);
+    RefreshWaiters.Reset();
+    for (TFunction<void(bool)>& Waiter : Waiters)
+    {
+        Waiter(bOk);
+    }
 }
 
 static FInvoResult NoTokenFailure()
@@ -448,22 +553,45 @@ void UInvoSubsystem::PlayerGet(const FString& Path, FInvoResultCallback Done)
         Done(NoTokenFailure());
         return;
     }
-    TWeakObjectPtr<UInvoSubsystem> WeakThis(this);
-    Http->Get(Path, PlayerAuth(), [WeakThis, Path, Done](const FInvoResult& Result)
+    if (bTokenIsOld)
     {
-        if (Result.bOk || !UInvoLibrary::IsTokenExpired(Result.Error) || !WeakThis.IsValid())
+        Done(PlayerChanged()); // it would answer about the earlier player
+        return;
+    }
+    TWeakObjectPtr<UInvoSubsystem> WeakThis(this);
+    const int32 Player = PlayerChanges;
+    const int32 Login = Logins;
+    // What was asked about the earlier player is not for the next one to see.
+    FInvoResultCallback Answer = [WeakThis, Path, Player, Login, Done](const FInvoResult& Result)
+    {
+        if (WeakThis.IsValid() && Player != WeakThis->PlayerChanges)
         {
-            Done(Result);
+            Done(PlayerChanged());
             return;
         }
-        WeakThis->RefreshToken([WeakThis, Path, Done, Result](bool bRefreshed)
+        if (WeakThis.IsValid() && Login != WeakThis->Logins && WeakThis->HasPlayerToken())
         {
-            if (!bRefreshed || !WeakThis.IsValid())
+            WeakThis->PlayerGet(Path, Done); // asked with an earlier token
+            return;
+        }
+        Done(Result);
+    };
+    Http->Get(Path, PlayerAuth(), [WeakThis, Path, Player, Login, Answer](const FInvoResult& Result)
+    {
+        if (Result.bOk || !UInvoLibrary::IsTokenExpired(Result.Error) || !WeakThis.IsValid()
+            || Player != WeakThis->PlayerChanges || Login != WeakThis->Logins)
+        {
+            Answer(Result);
+            return;
+        }
+        WeakThis->RefreshToken([WeakThis, Path, Player, Answer, Result](bool bRefreshed)
+        {
+            if (!bRefreshed || !WeakThis.IsValid() || Player != WeakThis->PlayerChanges)
             {
-                Done(Result);
+                Answer(Result);
                 return;
             }
-            WeakThis->Http->Get(Path, WeakThis->PlayerAuth(), Done);
+            WeakThis->Http->Get(Path, WeakThis->PlayerAuth(), Answer);
         });
     });
 }
@@ -476,15 +604,28 @@ void UInvoSubsystem::PlayerPost(const FString& Path, TSharedPtr<FJsonObject> Bod
         return;
     }
     TWeakObjectPtr<UInvoSubsystem> WeakThis(this);
-    Http->Post(Path, Body, PlayerAuth(), false, [WeakThis, Path, Body, Done](const FInvoResult& Result)
+    const int32 Player = PlayerChanges;
+    const int32 Login = Logins;
+    Http->Post(Path, Body, PlayerAuth(), false, [WeakThis, Path, Body, Player, Login, Done](const FInvoResult& Result)
     {
         if (Result.bOk || !UInvoLibrary::IsTokenExpired(Result.Error) || !WeakThis.IsValid())
         {
             Done(Result);
             return;
         }
-        WeakThis->RefreshToken([WeakThis, Path, Body, Done, Result](bool bRefreshed)
+        // Never again with a token that can be the next player's.
+        if (Player != WeakThis->PlayerChanges || Login != WeakThis->Logins)
         {
+            Done(Player != WeakThis->PlayerChanges ? PlayerChanged() : Result);
+            return;
+        }
+        WeakThis->RefreshToken([WeakThis, Path, Body, Player, Done, Result](bool bRefreshed)
+        {
+            if (WeakThis.IsValid() && Player != WeakThis->PlayerChanges)
+            {
+                Done(PlayerChanged());
+                return;
+            }
             if (!bRefreshed || !WeakThis.IsValid())
             {
                 Done(Result);
@@ -503,14 +644,34 @@ void UInvoSubsystem::GetBalance(const FInvoResultDelegate& OnDone)
 
 void UInvoSubsystem::GetBalanceNative(FInvoResultCallback Done)
 {
+    AskBalance(3, WrapNative(MoveTemp(Done)));
+}
+
+void UInvoSubsystem::AskBalance(int32 TriesLeft, FInvoResultCallback Done)
+{
     TWeakObjectPtr<UInvoSubsystem> WeakThis(this);
-    PlayerGet(TEXT("/api/sdk/balance"), [WeakThis, Done = WrapNative(MoveTemp(Done))](const FInvoResult& Result)
+    PlayerGet(TEXT("/api/sdk/balance"), [WeakThis, TriesLeft, Done](const FInvoResult& Result)
     {
-        if (Result.bOk && WeakThis.IsValid())
+        if (!WeakThis.IsValid())
         {
-            WeakThis->OnBalanceUpdated.Broadcast(Result);
+            Done(Result);
+            return;
         }
-        Done(Result);
+        if (Result.bOk || Result.Error.Code != TEXT("SDK_PLAYER_CHANGED"))
+        {
+            if (Result.bOk)
+            {
+                WeakThis->OnBalanceUpdated.Broadcast(Result);
+            }
+            Done(Result);
+            return;
+        }
+        if (TriesLeft <= 1 || WeakThis->bTokenIsOld)
+        {
+            Done(PlayerChanged());
+            return;
+        }
+        WeakThis->AskBalance(TriesLeft - 1, Done);
     });
 }
 
@@ -792,8 +953,13 @@ void UInvoSubsystem::OpenCheckoutNative(const FString& UsdAmount, FInvoResultCal
     SetMoneyField(Body, TEXT("usd_amount"), UsdAmount);
 
     TWeakObjectPtr<UInvoSubsystem> WeakThis(this);
-    FInvoResultCallback OnSession = [WeakThis, Done](const FInvoResult& Result)
+    FInvoResultCallback OnSession = [WeakThis, Done, Email = PlayerEmail](const FInvoResult& Result)
     {
+        if (WeakThis.IsValid() && !WeakThis->PlayerEmail.Equals(Email, ESearchCase::IgnoreCase))
+        {
+            Done(PlayerChanged()); // never one player's payment page for another
+            return;
+        }
         if (!Result.bOk || !WeakThis.IsValid())
         {
             Done(Result);
@@ -1097,9 +1263,10 @@ void UInvoSubsystem::ChangePlayerPhoneNative(const FString& NewPhone, FInvoResul
     Body->SetStringField(TEXT("player_email"), PlayerEmail);
     Body->SetStringField(TEXT("new_phone"), NewPhone);
     TWeakObjectPtr<UInvoSubsystem> WeakThis(this);
-    CommercePost(TEXT("/api/sdk/players/phone"), Body, false, [WeakThis, NewPhone, Done](const FInvoResult& Result)
+    CommercePost(TEXT("/api/sdk/players/phone"), Body, false, [WeakThis, NewPhone, Done, Email = PlayerEmail](const FInvoResult& Result)
     {
-        if (Result.bOk && WeakThis.IsValid())
+        // Another player can have signed in meanwhile: the number is not theirs.
+        if (Result.bOk && WeakThis.IsValid() && WeakThis->PlayerEmail.Equals(Email, ESearchCase::IgnoreCase))
         {
             WeakThis->PlayerPhone = NewPhone;
         }

@@ -13,6 +13,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FInvoLoggedIn, const FString&, Ident
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FInvoBalanceUpdated, const FInvoResult&, Balance);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FInvoCheckoutOpened, const FString&, Url);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FInvoRequestFailed, const FInvoError&, Error);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FInvoActivePlayerChanged);
 
 /**
  * The INVO Network API for Unreal: Get it with GetGameInstance()->GetSubsystem<UInvoSubsystem>()
@@ -58,6 +59,15 @@ public:
     /** Any call failed. Hook global error UI or logging here. */
     UPROPERTY(BlueprintAssignable, Category = "InvoSDK")
     FInvoRequestFailed OnRequestFailed;
+
+    /** Another player than before, see SetActivePlayer. Take everything about the earlier one off your
+     *  own screens, also a first tap when your shop asks for two. */
+    UPROPERTY(BlueprintAssignable, Category = "InvoSDK")
+    FInvoActivePlayerChanged OnActivePlayerChanged;
+
+    /** The same, and OnLoggedIn, for C++ widgets, which can't bind the Blueprint events. */
+    FSimpleMulticastDelegate OnActivePlayerChangedNative;
+    FSimpleMulticastDelegate OnLoggedInNative;
 
     // ---------------- configuration ----------------
 
@@ -105,7 +115,15 @@ public:
     UFUNCTION(BlueprintPure, Category = "InvoSDK|Player")
     bool HasPlayerToken() const { return !PlayerToken.IsEmpty(); }
 
-    /** Who the wallet acts for. Your game knows the signed-in player; set them once after login. */
+    /** A token is set, and it is the active player's as far as the SDK knows. */
+    UFUNCTION(BlueprintPure, Category = "InvoSDK|Player")
+    bool IsPlayerReady() const { return HasPlayerToken() && !bTokenIsOld; }
+
+    /** Who the wallet acts for. Your game knows the signed-in player; set them once after login.
+     *  With another email than before, calls of the earlier player that still wait are not repeated and
+     *  can fail with SDK_PLAYER_CHANGED, and OnActivePlayerChanged fires. Set the new player's token
+     *  right before or right after this call: until then GetBalance, GetDestinations and
+     *  GetPendingCollect fail, so that nothing of the earlier player is shown to the next one. */
     UFUNCTION(BlueprintCallable, Category = "InvoSDK|Player")
     void SetActivePlayer(const FString& Email, const FString& Phone, const FString& DisplayName);
 
@@ -122,7 +140,8 @@ public:
     UFUNCTION(BlueprintCallable, Category = "InvoSDK|Player", meta = (AutoCreateRefTerm = "OnDone"))
     void LoginSandbox(const FString& Email, const FString& Phone, const FString& DisplayName, const FInvoResultDelegate& OnDone);
 
-    /** The player's balances for this game. An empty `balances` array is a new player (0.00), not an error. */
+    /** The player's balances for this game. An empty `balances` array is a new player (0.00), not an error.
+     *  When another player signs in meanwhile, it asks again, for that player. */
     UFUNCTION(BlueprintCallable, Category = "InvoSDK|Player", meta = (AutoCreateRefTerm = "OnDone"))
     void GetBalance(const FInvoResultDelegate& OnDone);
 
@@ -177,7 +196,8 @@ public:
     void GetGameItems(const FInvoResultDelegate& OnDone);
 
     /** Creates a hosted checkout for UsdAmount ("4.99") and opens it in the system browser. In
-     *  production the session comes from your Checkout Session Endpoint. Only https URLs are opened. */
+     *  production the session comes from your Checkout Session Endpoint. Only https URLs are opened.
+     *  When another player signs in meanwhile, no page is opened: SDK_PLAYER_CHANGED. */
     UFUNCTION(BlueprintCallable, Category = "InvoSDK|Store", meta = (AutoCreateRefTerm = "OnDone"))
     void OpenCheckout(const FString& UsdAmount, const FInvoResultDelegate& OnDone);
 
@@ -271,6 +291,31 @@ private:
     FString TokenPayloadJson;
     bool bRefreshing = false;
     TArray<TFunction<void(bool)>> RefreshWaiters;
+    int32 RefreshRun = 0;
+
+    /** Counts the changes from one player to another. */
+    int32 PlayerChanges = 0;
+    /** Counts the tokens set from outside, not the re-mints. */
+    int32 Logins = 0;
+    /** The value of Logins that TokenEndpoint and TokenPayloadJson belong to. */
+    int32 PayloadLogin = 0;
+    /** The player changed since TokenEndpoint and TokenPayloadJson were stored. */
+    bool bPayloadInDoubt = false;
+    /** Sign-ins that were started, and the newest of them that is done. */
+    int32 LoginsStarted = 0;
+    int32 LoginDone = 0;
+    /** A sign-in is two calls, SetPlayerToken and SetActivePlayer, in either order. */
+    bool bTokenCameFirst = false;
+    bool bPlayerCameFirst = false;
+    /** A second SetActivePlayer for the same player, then a token: theirs, or the next player's? */
+    bool bCalledAgain = false;
+    bool bTokenInDoubt = false;
+    /** The player changed with such a token. */
+    bool bPlayerInDoubt = false;
+    /** Whose token it is, as far as known. */
+    FString TokenEmail;
+    /** The player changed, and their own token is not set yet. */
+    bool bTokenIsOld = false;
 
     TSharedPtr<FInvoHttp> Http;
     TSharedPtr<FInvoHttp> GameServerHttp;
@@ -282,6 +327,10 @@ private:
     void PlayerGet(const FString& Path, FInvoResultCallback Done);
     void PlayerPost(const FString& Path, TSharedPtr<FJsonObject> Body, FInvoResultCallback Done);
     void RefreshToken(TFunction<void(bool)> Done);
+    void EndRefresh(bool bOk);
+    void ForgetPayload();
+    void AskBalance(int32 TriesLeft, FInvoResultCallback Done);
+    void StoreToken(const FString& Token, const FString& IdentityId, int32 LoginNumber);
 
     /** Commerce routing: the sandbox key straight to INVO, or the game server with the player token. */
     bool CommerceRoute(TSharedPtr<FInvoHttp>& OutHttp, TMap<FString, FString>& OutAuth, FInvoError& OutError);
