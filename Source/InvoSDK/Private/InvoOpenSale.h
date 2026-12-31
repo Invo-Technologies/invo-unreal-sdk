@@ -21,6 +21,8 @@ struct FInvoOpenSale
     /** At least one try was sent whose answer was unclear or never came. Set before each send. */
     bool bUnsure = false;
     int64 LastSent = 0; // UTC, seconds
+    /** How often it was sent. An answer to a question from before the last try says nothing about that try. */
+    int32 Tries = 0;
     /** Which sandbox key it was sent with (part of a hash), empty through a game server. */
     FString KeyTag;
 

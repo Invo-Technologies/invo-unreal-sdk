@@ -781,7 +781,7 @@ void SInvoStorePage::ConfirmItem(int32 Index, const FString& Notice)
 
     // Opening the screen only asks how an open sale ended. It never buys.
     TWeakPtr<SInvoStorePage> Weak = SharedThis(this);
-    Invo->CheckOpenSaleNative(Item.ItemId, [Weak, Run, Index, Buy, Warn](EInvoSaleResult Result, const FInvoResult&)
+    Invo->CheckOpenSaleNative(Item.ItemId, [Weak, Run, Index, Buy, BuyLabel, Warn](EInvoSaleResult Result, const FInvoResult&)
     {
         TSharedPtr<SInvoStorePage> Self = Weak.Pin();
         // After a tap on Buy, the answer to that decides.
@@ -793,7 +793,10 @@ void SInvoStorePage::ConfirmItem(int32 Index, const FString& Notice)
         {
         case EInvoSaleResult::Sold:
             Self->Ctx->NotifyChanged();
-            Self->ConfirmItem(Index, TEXT("Your last purchase of this item went through. Buy again only if you want another one."));
+            // No Buy button now: a quick tap would be a new sale. Opening the screen again brings it back.
+            Buy->SetEnabled(false);
+            BuyLabel->SetText(FText::FromString(TEXT("Purchase Complete")));
+            Warn->SetText(FText::FromString(TEXT("Your last purchase of this item went through. To buy another one, open this item again.")));
             return;
         case EInvoSaleResult::Over:
             Self->ConfirmItem(Index, TEXT("Your last purchase of this item was refunded or cancelled."));

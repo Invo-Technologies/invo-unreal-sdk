@@ -452,6 +452,48 @@ bool FInvoBuyItemTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("sold"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Sold);
     TestFalse(TEXT("new ID"), LastId().Equals(First));
     TestFalse(TEXT("closed after sold"), Invo->GetOpenSale(Sword, Quantity, Price));
+    // A slow "never sold" arrives after another try, whose answer got lost: it says nothing about that try.
+    TestTrue(TEXT("lost before the race"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Checking);
+    const FString Raced = LastId();
+    Sale = Invo->NewSale(Sword, 1, FString());
+    Sale.Load();
+    Sale.LastSent -= 60 * 60;
+    Sale.Save();
+    TFunction<void(const FInvoRawResponse&)> Late;
+    Invo->SetTransportForTesting([&Late](const FString&, const FString&, const TMap<FString, FString>&, const FString&, TFunction<void(const FInvoRawResponse&)> Done) { Late = Done; });
+    Check(Sword);
+    Invo->SetTransportForTesting(Fake.Make());
+    TestTrue(TEXT("second try lost"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Checking);
+    // As if the device clock said that this try is old too: only the count can tell.
+    TestTrue(TEXT("still saved"), Sale.Load() == FInvoOpenSale::EFound::Open);
+    Sale.LastSent -= 60 * 60;
+    Sale.Save();
+    Late(FFakeTransport::Status(404, TEXT("{\"message\":\"Order not found\"}")));
+    TestTrue(TEXT("the old answer is ignored"), Invo->GetOpenSale(Sword, Quantity, Price));
+    Next(200, TEXT("{\"order_id\":\"o2\",\"transaction_id\":\"t2\"}"));
+    TestTrue(TEXT("sold after the race"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Sold);
+    TestTrue(TEXT("same ID after the race"), LastId().Equals(Raced));
+    // Starting a send or a transfer is sent once too.
+    Invo->SetActivePlayer(TEXT("open-sale-test@example.com"), TEXT("+15555550100"), FString());
+    int32 Before = Fake.Calls.Num();
+    Next(503, TEXT("{}"));
+    Invo->InitiateSendNative(TEXT("send-1"), TEXT("+15555550112"), TEXT("1"), TEXT("5"), [](const FInvoResult&) {});
+    TestEqual(TEXT("send once"), Fake.Calls.Num(), Before + 1);
+    Before = Fake.Calls.Num();
+    Next(503, TEXT("{}"));
+    Invo->InitiateTransferNative(TEXT("transfer-1"), TEXT("1"), TEXT("5"), [](const FInvoResult&) {});
+    TestEqual(TEXT("transfer once"), Fake.Calls.Num(), Before + 1);
+    // The game server gives back another sale that is sold already: the game learns it, and sells nothing new.
+    const TCHAR* Other = TEXT("{\"error_code\":\"SALE_OPEN\",\"sale\":{\"client_request_id\":\"other-1\",\"item_id\":\"open_sale_test_sword\",\"item_quantity\":1,\"unit_price\":\"6\"}}");
+    Next(400, Other);
+    TestTrue(TEXT("taken over"), Buy(Sword, TEXT("6")) == EInvoSaleResult::ShowAgain);
+    Next(200, TEXT("{\"order\":{\"status\":\"completed\"}}"));
+    TestTrue(TEXT("learned by asking"), Check(Sword) == EInvoSaleResult::Sold);
+    Next(400, Other);
+    TestTrue(TEXT("taken over again"), Buy(Sword, TEXT("6")) == EInvoSaleResult::ShowAgain);
+    Next(409, TEXT("{\"error_code\":\"DUPLICATE_REQUEST\",\"original_status\":\"completed\"}"));
+    TestTrue(TEXT("learned by the next tap"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Sold);
+    TestEqual(TEXT("with its ID"), LastId(), FString(TEXT("other-1")));
     // A file that can't be read is not the same as no open sale. In the sandbox it is moved aside.
     const FString File = Invo->NewSale(Sword, 1, FString()).File();
     FFileHelper::SaveStringToFile(TEXT("{\"id\":"), *File);

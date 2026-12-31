@@ -1033,6 +1033,7 @@ void UInvoSubsystem::BuySaleNative(const FInvoOpenSale& Shown, const FString& It
     const bool bWasUnsure = Sale.bUnsure;
     Sale.bUnsure = true;
     Sale.LastSent = FDateTime::UtcNow().ToUnixTimestamp();
+    ++Sale.Tries;
     Sale.KeyTag = GoesStraightToInvo() ? FInvoOpenSale::Hash(ResolveSandboxSecret()).Left(8) : FString();
     if (!Sale.Save())
     {
@@ -1126,10 +1127,11 @@ void UInvoSubsystem::AskAboutSale(const FInvoOpenSale& Sale, FInvoSaleCallback D
     const FString Path = TEXT("/api/item-purchases/order-details?client_request_id=") + FGenericPlatformHttp::UrlEncode(Sale.Id);
     CommerceGet(Path, [WeakThis, Sale, bStraight, KeyTag, Done](const FInvoResult& Result)
     {
-        // The player may have tapped Buy since: then that answer decides.
+        // The player may have tapped Buy since. Then this answer is old: "not sold" was true before that try,
+        // and removing the sale now could charge the player again.
         FInvoOpenSale Now = Sale;
         if (!WeakThis.IsValid() || WeakThis->SalesOnTheWay.Contains(Sale.Id)
-            || Now.Load() != FInvoOpenSale::EFound::Open || !Now.Id.Equals(Sale.Id, ESearchCase::CaseSensitive))
+            || Now.Load() != FInvoOpenSale::EFound::Open || !Now.Id.Equals(Sale.Id, ESearchCase::CaseSensitive) || Now.Tries != Sale.Tries)
         {
             Done(EInvoSaleResult::Checking, Result);
             return;
@@ -1258,7 +1260,8 @@ void UInvoSubsystem::InitiateSendNative(const FString& ClientRequestId, const FS
     Body->SetStringField(TEXT("receiver_player_phone"), ReceiverPhone);
     SetGameIdField(Body, TEXT("receiving_game_id"), ReceivingGameId);
     SetMoneyField(Body, TEXT("amount"), Amount);
-    CommercePost(TEXT("/api/currency-sends/initiate-send"), Body, true, MoveTemp(Done));
+    // Once: a repeat of a try that got through answers 409 without the transaction_id the approval needs.
+    CommercePost(TEXT("/api/currency-sends/initiate-send"), Body, false, MoveTemp(Done));
 }
 
 void UInvoSubsystem::InitiateTransfer(const FString& ClientRequestId, const FString& TargetGameId, const FString& Amount, const FInvoResultDelegate& OnDone)
@@ -1287,7 +1290,8 @@ void UInvoSubsystem::InitiateTransferNative(const FString& ClientRequestId, cons
     Body->SetStringField(TEXT("target_player_phone"), PlayerPhone);
     SetGameIdField(Body, TEXT("target_game_id"), TargetGameId);
     SetMoneyField(Body, TEXT("amount"), Amount);
-    CommercePost(TEXT("/api/transfers/initiate-transfer"), Body, true, MoveTemp(Done));
+    // Once, for the same reason as a send.
+    CommercePost(TEXT("/api/transfers/initiate-transfer"), Body, false, MoveTemp(Done));
 }
 
 void UInvoSubsystem::ClaimCurrency(const FString& ClaimCode, const FInvoResultDelegate& OnDone)

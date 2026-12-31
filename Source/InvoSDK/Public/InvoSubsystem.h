@@ -15,7 +15,7 @@ enum class EInvoAnswer : uint8;
 UENUM(BlueprintType)
 enum class EInvoSaleResult : uint8
 {
-    /** The player bought it, now or in an earlier try. */
+    /** The player bought it, now or in an earlier try. Show it as bought, without a Buy button until the item is opened again. */
     Sold,
     /** Nothing was sold. Offer a top up, or a smaller quantity. */
     NotEnoughCoins,
@@ -25,7 +25,7 @@ enum class EInvoSaleResult : uint8
     Over,
     /** An earlier try never went through and cost nothing. The next BuyItem is a new sale. */
     NeverSold,
-    /** Nothing was sent, or another open sale of this item was found. Show the item again, with GetOpenSale's quantity and price. */
+    /** Nothing was sent, or another open sale of this item was found. Show the item again, with GetOpenSale's quantity and price, and call CheckOpenSale: that sale can be sold already. */
     ShowAgain,
     /** Nothing was sent: this device cannot save or read the sale, such as a full disk. */
     NotSaved,

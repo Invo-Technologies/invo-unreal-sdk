@@ -47,6 +47,7 @@ bool FInvoOpenSale::Save() const
     Json->SetNumberField(TEXT("quantity"), Quantity);
     Json->SetBoolField(TEXT("unsure"), bUnsure);
     Json->SetNumberField(TEXT("last_sent"), static_cast<double>(LastSent));
+    Json->SetNumberField(TEXT("tries"), Tries);
     Json->SetStringField(TEXT("key_tag"), KeyTag);
     FString Text;
     TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Text);
@@ -85,7 +86,7 @@ FString FInvoOpenSale::TotalPrice() const
 bool FInvoOpenSale::IsSavedIn(const FString& Path) const
 {
     FInvoOpenSale Saved = *this;
-    return Saved.Read(Path) && Saved.Id.Equals(Id, ESearchCase::CaseSensitive) && Saved.bUnsure == bUnsure && Saved.LastSent == LastSent;
+    return Saved.Read(Path) && Saved.Id.Equals(Id, ESearchCase::CaseSensitive) && Saved.bUnsure == bUnsure && Saved.LastSent == LastSent && Saved.Tries == Tries;
 }
 
 bool FInvoOpenSale::Read(const FString& Path)
@@ -102,7 +103,7 @@ bool FInvoOpenSale::Read(const FString& Path)
         return false;
     }
     FString SavedId, SavedItem, SavedPrice, SavedTag;
-    double SavedQuantity = 0, SavedSent = 0;
+    double SavedQuantity = 0, SavedSent = 0, SavedTries = 0;
     bool bSavedUnsure = false;
     if (!Json->TryGetStringField(TEXT("id"), SavedId) || SavedId.IsEmpty()
         || !Json->TryGetStringField(TEXT("item"), SavedItem) || !SavedItem.Equals(Item, ESearchCase::CaseSensitive)
@@ -110,6 +111,7 @@ bool FInvoOpenSale::Read(const FString& Path)
         || !Json->TryGetNumberField(TEXT("quantity"), SavedQuantity) || SavedQuantity < 1
         || !Json->TryGetBoolField(TEXT("unsure"), bSavedUnsure)
         || !Json->TryGetNumberField(TEXT("last_sent"), SavedSent)
+        || !Json->TryGetNumberField(TEXT("tries"), SavedTries)
         || !Json->TryGetStringField(TEXT("key_tag"), SavedTag))
     {
         return false;
@@ -119,6 +121,7 @@ bool FInvoOpenSale::Read(const FString& Path)
     Quantity = static_cast<int32>(SavedQuantity);
     bUnsure = bSavedUnsure;
     LastSent = static_cast<int64>(SavedSent);
+    Tries = static_cast<int32>(SavedTries);
     KeyTag = SavedTag;
     return true;
 }
