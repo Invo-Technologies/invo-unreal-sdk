@@ -35,7 +35,9 @@ struct FInvoOpenSale
     EFound Load();
     /** Writes a second file, reads it back, then swaps. False: not saved, so do not send. */
     bool Save() const;
-    /** Removes this sale, never another one that took its place. */
+    /** Whether the saved sale is still this one, with no newer try. Ask before changing it because of an answer. */
+    bool IsStillSaved() const;
+    /** Removes this sale, never another one that took its place, and never a file that can't be read. */
     void Remove() const;
     /** Keeps an unreadable file for support, out of the way. */
     bool MoveAside() const;

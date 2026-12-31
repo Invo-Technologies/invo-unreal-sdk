@@ -494,6 +494,17 @@ bool FInvoBuyItemTest::RunTest(const FString& Parameters)
     Next(409, TEXT("{\"error_code\":\"DUPLICATE_REQUEST\",\"original_status\":\"completed\"}"));
     TestTrue(TEXT("learned by the next tap"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Sold);
     TestEqual(TEXT("with its ID"), LastId(), FString(TEXT("other-1")));
+    // The answer about one sale never changes another one that took its place.
+    TestTrue(TEXT("lost once more"), Buy(Sword, TEXT("6")) == EInvoSaleResult::Checking);
+    Sale = Invo->NewSale(Sword, 1, FString());
+    Sale.Load();
+    FInvoOpenSale Old = Sale;
+    Old.Id = TEXT("another-sale");
+    Old.Remove();
+    TestFalse(TEXT("another sale is not saved"), Old.IsStillSaved());
+    TestTrue(TEXT("this one still is"), Sale.IsStillSaved());
+    Sale.Remove();
+    TestFalse(TEXT("removed"), Invo->GetOpenSale(Sword, Quantity, Price));
     // A file that can't be read is not the same as no open sale. In the sandbox it is moved aside.
     const FString File = Invo->NewSale(Sword, 1, FString()).File();
     FFileHelper::SaveStringToFile(TEXT("{\"id\":"), *File);

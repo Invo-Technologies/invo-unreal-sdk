@@ -59,10 +59,16 @@ bool FInvoOpenSale::Save() const
         && IsSavedIn(New) && IFileManager::Get().Move(*Path, *New, true) && IsSavedIn(Path);
 }
 
+bool FInvoOpenSale::IsStillSaved() const
+{
+    FInvoOpenSale Now = *this;
+    return Now.Load() == EFound::Open && Now.Id.Equals(Id, ESearchCase::CaseSensitive) && Now.Tries == Tries;
+}
+
 void FInvoOpenSale::Remove() const
 {
     FInvoOpenSale Now = *this;
-    if (Now.Load() == EFound::Open && !Now.Id.Equals(Id, ESearchCase::CaseSensitive))
+    if (Now.Load() != EFound::Open || !Now.Id.Equals(Id, ESearchCase::CaseSensitive))
     {
         return;
     }

@@ -927,14 +927,14 @@ void UInvoSubsystem::SendPurchase(const FString& ClientRequestId, const FString&
 
 // ---------------------------------------------------------------- open sales
 
-/** Saves an open sale the game server sent, in place of the one on this device. */
+/** Saves an open sale the game server sent, in place of the one on this device. False: the old one stays. */
 static bool TakeOverSale(const FInvoOpenSale& Here, const TSharedPtr<FJsonObject>& Sent)
 {
     FInvoOpenSale Other = Here;
     FString ItemId;
     double Quantity = 0;
     if (!Sent.IsValid() || !Sent->TryGetStringField(TEXT("item_id"), ItemId) || !ItemId.Equals(Here.Item, ESearchCase::CaseSensitive)
-        || !Sent->TryGetStringField(TEXT("client_request_id"), Other.Id) || !IsPresent(Other.Id)
+        || !Sent->TryGetStringField(TEXT("client_request_id"), Other.Id) || !IsPresent(Other.Id) || Other.Id.Equals(Here.Id, ESearchCase::CaseSensitive)
         || !Sent->TryGetStringField(TEXT("unit_price"), Other.UnitPrice)
         || !Sent->TryGetNumberField(TEXT("item_quantity"), Quantity) || Quantity < 1)
     {
@@ -1073,8 +1073,11 @@ void UInvoSubsystem::FinishSale(const FInvoOpenSale& Sale, EInvoAnswer Answer, c
         Done(Answer == EInvoAnswer::NotEnoughCoins ? EInvoSaleResult::NotEnoughCoins : EInvoSaleResult::Refused, Result);
         return;
     case EInvoAnswer::NotNow:
-        Now.bUnsure = false; // the only try, and it was refused
-        Now.Save();
+        if (Now.IsStillSaved())
+        {
+            Now.bUnsure = false; // the only try, and it was refused
+            Now.Save();
+        }
         OnRequestFailed.Broadcast(Result.Error);
         Done(EInvoSaleResult::Refused, Result);
         return;
@@ -1082,7 +1085,7 @@ void UInvoSubsystem::FinishSale(const FInvoOpenSale& Sale, EInvoAnswer Answer, c
     {
         // Another open sale of this item, such as from the player's other device. Go on with that one.
         const TSharedPtr<FJsonObject>* Other = nullptr;
-        const bool bTaken = Result.Error.Body.JsonObject.IsValid() && Result.Error.Body.JsonObject->TryGetObjectField(TEXT("sale"), Other)
+        const bool bTaken = Sale.IsStillSaved() && Result.Error.Body.JsonObject.IsValid() && Result.Error.Body.JsonObject->TryGetObjectField(TEXT("sale"), Other)
             && TakeOverSale(Sale, *Other);
         Done(bTaken ? EInvoSaleResult::ShowAgain : EInvoSaleResult::Checking, Result);
         return;
@@ -1129,9 +1132,7 @@ void UInvoSubsystem::AskAboutSale(const FInvoOpenSale& Sale, FInvoSaleCallback D
     {
         // The player may have tapped Buy since. Then this answer is old: "not sold" was true before that try,
         // and removing the sale now could charge the player again.
-        FInvoOpenSale Now = Sale;
-        if (!WeakThis.IsValid() || WeakThis->SalesOnTheWay.Contains(Sale.Id)
-            || Now.Load() != FInvoOpenSale::EFound::Open || !Now.Id.Equals(Sale.Id, ESearchCase::CaseSensitive) || Now.Tries != Sale.Tries)
+        if (!WeakThis.IsValid() || WeakThis->SalesOnTheWay.Contains(Sale.Id) || !Sale.IsStillSaved())
         {
             Done(EInvoSaleResult::Checking, Result);
             return;
@@ -1150,7 +1151,7 @@ void UInvoSubsystem::AskAboutSale(const FInvoOpenSale& Sale, FInvoSaleCallback D
             // was sent with, and sooner than 15 minutes after the last try it may still be on its way.
             bNeverSold = !Result.bOk && Result.Error.Status == 404 && Result.Error.Code.IsEmpty()
                 && UInvoLibrary::GetErrorBodyString(Result.Error, TEXT("message")).Equals(TEXT("Order not found"), ESearchCase::CaseSensitive)
-                && Now.KeyTag == KeyTag && FDateTime::UtcNow().ToUnixTimestamp() - Now.LastSent >= 15 * 60;
+                && Sale.KeyTag == KeyTag && FDateTime::UtcNow().ToUnixTimestamp() - Sale.LastSent >= 15 * 60;
         }
         else if (Result.bOk)
         {
@@ -1161,13 +1162,17 @@ void UInvoSubsystem::AskAboutSale(const FInvoOpenSale& Sale, FInvoSaleCallback D
             Answer = State == TEXT("sold") ? EInvoAnswer::Sold : State == TEXT("over") ? EInvoAnswer::Over : EInvoAnswer::Unclear;
             bNeverSold = State == TEXT("not_sold");
         }
+        else if (Result.Error.Code == TEXT("SALE_OPEN"))
+        {
+            Answer = EInvoAnswer::SaleOpen; // the server refused this ID before, and that answer got lost
+        }
         if (bNeverSold)
         {
-            Now.Remove();
+            Sale.Remove();
             Done(EInvoSaleResult::NeverSold, Result);
             return;
         }
-        WeakThis->FinishSale(Now, Answer, Result, Done);
+        WeakThis->FinishSale(Sale, Answer, Result, Done);
     });
 }
 

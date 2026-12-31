@@ -179,10 +179,10 @@ In production your game server passes the purchase on to INVO. For open sales it
 - Pass INVO's HTTP status and body on unchanged, also for errors.
 - `GET /api/item-purchases/order-details?client_request_id=ID` answers 200 with `{"state":"sold"}`, `"over"`, `"unsure"` or `"not_sold"`. Say `not_sold` only when INVO's own order details answer 404 with the message "Order not found", for the same app and environment, at least 15 minutes after the last try by your server's clock.
 - `GET /api/open-sales` answers 200 with `{"sales":[{"client_request_id","item_id","item_quantity","unit_price"}]}` for the signed-in player. The plugin asks for it when a saved sale can't be read.
-- When a purchase comes with another ID while the player has an unsure sale of that item, first ask INVO how that sale ended. If it is still unsure, or turns out to be sold, answer 400 with `error_code` `SALE_OPEN` and that sale in `"sale"`. Do this for every item, and find the player by your own player ID, not by the email. The plugin then drops its own ID and goes on with that sale. This is only safe when you:
-  - save every ID in your database before you send it to INVO, and keep it;
-  - never give this answer for an ID that INVO may have. If you don't know the ID, ask INVO's order details about it first;
-  - save which ID you refused for which sale, and always answer that ID the same way. The answer can get lost, or an older request can arrive late.
+- When a purchase comes with another ID while the player has an unsure sale of that item, first ask INVO how that sale ended. If it is still unsure, or turns out to be sold, answer 400 with `error_code` `SALE_OPEN` and that sale in `"sale"`. Do this for every item, and find the player by your own player ID, not by the email. The plugin then drops its own ID and goes on with that sale. So only send `SALE_OPEN` for an ID that INVO never sold:
+  - Save every ID in your database before you send it to INVO, and keep it. All your servers need one database.
+  - If you have no record of an ID, ask INVO's order details about it first. Refuse it only when INVO answers "Order not found". When you get no clear answer, answer 502.
+  - Save which ID you refused, and for which sale, before you answer. Give that ID the same `SALE_OPEN` every time, also for `order-details`, and never send it to INVO.
 - Never answer 409 yourself: a 409 is INVO's.
 
 A saved sale protects one device, and the plugin knows the player only by email. After a changed email, on a second device or with a lost file, `SALE_OPEN` protects the player while your server doesn't know how the first sale ended. It does not when your server already knows that the first one is sold: the next tap on Buy is then a new sale. So show the player what they already own. In direct sandbox mode there is no such cover.
